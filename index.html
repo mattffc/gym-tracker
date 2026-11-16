@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=13">
+  <link rel="stylesheet" href="styles.css?v=14">
   <script>
     // Apply the saved theme before first paint (default: light).
     try { var t = (JSON.parse(localStorage.getItem('gymtracker.settings.v1')) || {}).theme || 'light';
@@ -257,9 +257,35 @@
       <label class="field"><span>Block start (a Monday)</span><input id="blockStart" type="date"></label>
       <p class="muted" id="progNote"></p>
     </section>
+    <section class="card" id="syncCard">
+      <h2>Cloud backup (GitHub)</h2>
+      <p class="muted" id="persistNote">Storage: checking…</p>
+      <p class="muted">Backs your log up to a private (secret) gist on your GitHub account about 30 seconds after each change, so it survives clearing Chrome, uninstalling the app or losing the phone. GitHub keeps every earlier version. The token stays on this phone only: it is never in backups, exports or reports.</p>
+      <div id="ghHave" hidden>
+        <div class="card-head"><span>Token: <b id="ghMasked"></b></span><button id="ghRemove" class="ghost">Remove token</button></div>
+      </div>
+      <form id="ghNew" autocomplete="off">
+        <p class="muted" style="margin-top:10px">To get a token: github.com → your photo → Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic). Name it "gym tracker", pick an expiry, tick <b>only "gist"</b>, generate, copy it.</p>
+        <label class="field" style="margin-top:10px"><span>GitHub token</span><input id="ghInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ghp_..."></label>
+        <button type="submit" class="primary">Save token</button>
+      </form>
+      <p class="muted" id="syncStatus" role="status"></p>
+      <div class="btns">
+        <button id="syncNow" class="ghost">Back up now</button>
+        <button id="syncRestore" class="ghost">Restore from GitHub</button>
+        <button id="syncNewGist" class="ghost" hidden>Create a new backup gist</button>
+      </div>
+      <label class="field" style="margin-top:10px"><span>New phone? Restore from a gist id or link</span><input id="gistIdInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="gist id or https://gist.github.com/…"></label>
+      <div class="btns"><button id="gistIdGo" class="ghost">Find that backup</button></div>
+      <div class="errbox" id="restoreAsk" hidden>
+        <p id="restoreAskText"></p>
+        <div class="btns"><button id="restoreYes" class="primary">Restore it</button><button id="restoreNo" class="ghost">Cancel</button></div>
+      </div>
+      <p class="muted" id="restoreNote"></p>
+    </section>
     <section class="card">
       <h2>Backup</h2>
-      <p class="muted">Everything is stored only on this phone. Save a backup now and then (Drive, email to yourself). Restore merges it in.</p>
+      <p class="muted">A backup file you keep yourself (Drive, email to yourself), as well as the cloud backup above. Restore merges it in: nothing on the phone is deleted.</p>
       <div class="btns">
         <button id="expJson" class="ghost">Save backup</button>
         <button id="impJson" class="ghost">Restore</button>
@@ -303,9 +329,10 @@
     </section>
   </main>
 
-  <script src="calc.js?v=13"></script>
-  <script src="coach.js?v=13"></script>
-  <script src="programme.js?v=13"></script>
-  <script src="app.js?v=13"></script>
+  <script src="calc.js?v=14"></script>
+  <script src="coach.js?v=14"></script>
+  <script src="sync.js?v=14"></script>
+  <script src="programme.js?v=14"></script>
+  <script src="app.js?v=14"></script>
 </body>
 </html>

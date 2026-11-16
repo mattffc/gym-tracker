@@ -1,6 +1,6 @@
 // Gym Tracker service worker: cache-first app shell so it works offline.
-var CACHE = 'gym-tracker-v13';
-var SHELL = ['./', 'index.html', 'app.js', 'calc.js', 'coach.js', 'programme.js', 'styles.css', 'manifest.webmanifest',
+var CACHE = 'gym-tracker-v14';
+var SHELL = ['./', 'index.html', 'app.js', 'calc.js', 'coach.js', 'sync.js', 'programme.js', 'styles.css', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {
@@ -14,7 +14,8 @@ self.addEventListener('activate', function (e) {
 });
 
 self.addEventListener('fetch', function (e) {
-  if (e.request.method !== 'GET') return;
+  // Only the app's own files: API calls (GitHub, Anthropic) go straight to the network, never to the offline page.
+  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(function (hit) {
     return hit || fetch(e.request).then(function (res) {
       if (res.ok && new URL(e.request.url).origin === location.origin) {

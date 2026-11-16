@@ -4,21 +4,28 @@
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
-  var C = window.GymCalc, G = window.GymCoach;
+  var C = window.GymCalc, G = window.GymCoach, S = window.GymSync;
   var K = { sets: 'gymtracker.sets.v1', well: 'gymtracker.well.v1', blocks: 'gymtracker.blocks.v1',
     settings: 'gymtracker.settings.v1', notes: 'gymtracker.daynotes.v1', sel: 'gymtracker.sel.v2', stat: 'gymtracker.stat.v1',
     cardio: 'gymtracker.cardio.v1', freelog: 'gymtracker.freelog.v1', coach: 'gymtracker.coach.v1', schema: 'gymtracker.schema',
     premig: 'gymtracker.premigration.v2' };
   // The API key lives in its own slot, never inside settings (settings goes into backups).
   var KEY_SLOT = 'gymtracker.apikey.v1';
+  // Cloud backup: the GitHub token gets its own slot too (never backed up); SYNC holds the gist id and last status.
+  var TOKEN_SLOT = 'gymtracker.ghtoken.v1', SYNC = 'gymtracker.sync.v1';
+  // Stores that go into a backup. A save to one of them schedules a cloud backup (dataChanged is set up in the DATA section).
+  var BACKED = [K.sets, K.well, K.blocks, K.notes, K.cardio, K.settings, K.freelog, K.coach];
+  var dataChanged = function () {};
 
   function get(k, d) { try { var v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } }
   function put(k, v) {
-    try { localStorage.setItem(k, JSON.stringify(v)); return true; }
+    try { localStorage.setItem(k, JSON.stringify(v)); if (BACKED.indexOf(k) >= 0) dataChanged(); return true; }
     catch (e) { alert('Could not save: storage is unavailable in this browser mode.'); return false; }
   }
   function getKey() { try { return localStorage.getItem(KEY_SLOT) || ''; } catch (e) { return ''; } }
   function storeKey(k) { try { if (k) localStorage.setItem(KEY_SLOT, k); else localStorage.removeItem(KEY_SLOT); return true; } catch (e) { return false; } }
+  function getToken() { try { return localStorage.getItem(TOKEN_SLOT) || ''; } catch (e) { return ''; } }
+  function storeToken(t) { try { if (t) localStorage.setItem(TOKEN_SLOT, t); else localStorage.removeItem(TOKEN_SLOT); return true; } catch (e) { return false; } }
 
   // ---------- storage migration (v2 -> v3): add the coach stores, never drop anything ----------
   (function migrateStorage() {
@@ -1001,7 +1008,7 @@
     $('s1rmSquat').value = settings.oneRM.squat || ''; $('s1rmBench').value = settings.oneRM.bench || ''; $('s1rmDead').value = settings.oneRM.deadlift || '';
     $('theme').value = settings.theme || 'light';
     $('sAge').value = settings.hr.age || ''; $('sRestHr').value = settings.hr.restHr || ''; $('sMaxHr').value = settings.hr.maxHr || '';
-    renderAi();
+    renderAi(); renderSync();
   }
   $('impProg').onclick = function () { $('impProgFile').click(); };
   $('impProgFile').onchange = function () {
@@ -1060,34 +1067,157 @@
     download('gym-cardio-' + todayStr() + '.csv', csv(rows), 'text/csv');
   };
   $('impJson').onclick = function () { $('impFile').click(); };
+  // Merge a validated backup (S.validateBackup) into this phone. Adds what's missing; never deletes or overwrites.
+  // Used by the file restore and the GitHub restore alike.
+  function mergeBackup(data) {
+    var have = {}; sets.forEach(function (s) { have[s.id] = 1; });
+    var add = data.sets.filter(function (s) { return s && s.id && s.date && s.ex && !have[s.id]; });
+    sets = sets.concat(add).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    saveSets();
+    var nw = 0; Object.keys(data.well || {}).forEach(function (d) { if (!well[d]) { well[d] = data.well[d]; nw++; } }); put(K.well, well);
+    var nn = 0; Object.keys(data.notes || {}).forEach(function (k) { if (!notes[k]) { notes[k] = data.notes[k]; nn++; } }); put(K.notes, notes);
+    var nb = 0, ids = {}; blocks.forEach(function (b) { ids[b.id] = 1; });
+    (data.blocks || []).forEach(function (b) { if (b && b.id && !ids[b.id] && Array.isArray(b.weeks)) { b.active = false; blocks.push(b); nb++; } }); put(K.blocks, blocks);
+    var cids = {}; cardio.forEach(function (c) { cids[c.id] = 1; });
+    var nc = (data.cardio || []).filter(function (c) { return c && c.id && c.date && !cids[c.id]; });
+    cardio = cardio.concat(nc).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }); put(K.cardio, cardio);
+    var nl = 0; Object.keys(data.freelog || {}).forEach(function (d) { if (!freelog[d] && data.freelog[d]) { freelog[d] = data.freelog[d]; nl++; } }); put(K.freelog, freelog);
+    var dc = data.coach || {}, np = 0;
+    Object.keys(dc.plans || {}).forEach(function (d) { if (!coach.plans[d]) { coach.plans[d] = dc.plans[d]; np++; } });
+    if (!coach.about && dc.about) coach.about = dc.about;
+    if (!coach.block && dc.block) coach.block = dc.block;
+    if (!coach.chat.length && Array.isArray(dc.chat)) coach.chat = dc.chat;
+    if (!coach.blockHistory.length && Array.isArray(dc.blockHistory)) coach.blockHistory = dc.blockHistory;
+    saveCoach();
+    return 'Restored ' + add.length + ' new sets, ' + nw + ' check-ins, ' + nn + ' day notes, ' + nc.length + ' cardio sessions, ' + nl + ' log days, ' + np + ' plans, ' + nb + ' blocks.';
+  }
   $('impFile').onchange = function () {
     var f = this.files[0]; if (!f) return; var input = this;
     f.text().then(function (txt) {
-      var data = JSON.parse(txt), inc = Array.isArray(data) ? data : data.sets;
-      if (!Array.isArray(inc)) throw new Error('not a backup');
-      var have = {}; sets.forEach(function (s) { have[s.id] = 1; });
-      var add = inc.filter(function (s) { return s && s.id && s.date && s.ex && !have[s.id]; });
-      sets = sets.concat(add).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
-      saveSets();
-      var nw = 0; Object.keys(data.well || {}).forEach(function (d) { if (!well[d]) { well[d] = data.well[d]; nw++; } }); put(K.well, well);
-      var nn = 0; Object.keys(data.notes || {}).forEach(function (k) { if (!notes[k]) { notes[k] = data.notes[k]; nn++; } }); put(K.notes, notes);
-      var nb = 0, ids = {}; blocks.forEach(function (b) { ids[b.id] = 1; });
-      (data.blocks || []).forEach(function (b) { if (b && b.id && !ids[b.id] && Array.isArray(b.weeks)) { b.active = false; blocks.push(b); nb++; } }); put(K.blocks, blocks);
-      var cids = {}; cardio.forEach(function (c) { cids[c.id] = 1; });
-      var nc = (data.cardio || []).filter(function (c) { return c && c.id && c.date && !cids[c.id]; });
-      cardio = cardio.concat(nc).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }); put(K.cardio, cardio);
-      var nl = 0; Object.keys(data.freelog || {}).forEach(function (d) { if (!freelog[d] && data.freelog[d]) { freelog[d] = data.freelog[d]; nl++; } }); put(K.freelog, freelog);
-      var dc = data.coach || {}, np = 0;
-      Object.keys(dc.plans || {}).forEach(function (d) { if (!coach.plans[d]) { coach.plans[d] = dc.plans[d]; np++; } });
-      if (!coach.about && dc.about) coach.about = dc.about;
-      if (!coach.block && dc.block) coach.block = dc.block;
-      if (!coach.chat.length && Array.isArray(dc.chat)) coach.chat = dc.chat;
-      if (!coach.blockHistory.length && Array.isArray(dc.blockHistory)) coach.blockHistory = dc.blockHistory;
-      saveCoach();
-      $('backupNote').textContent = 'Restored ' + add.length + ' new sets, ' + nw + ' check-ins, ' + nn + ' day notes, ' + nc.length + ' cardio sessions, ' + nl + ' log days, ' + np + ' plans, ' + nb + ' blocks.';
+      var v = S.validateBackup(JSON.parse(txt));
+      if (!v.ok) throw new Error(v.error);
+      $('backupNote').textContent = mergeBackup(v.data);
     }).catch(function () { $('backupNote').textContent = 'That file is not a Gym Tracker backup.'; });
     input.value = '';
   };
+
+  // ---------- cloud backup (private GitHub gist) ----------
+  // The token and the API key never go into the payload (S.buildPayload strips them and refuses a payload that contains either).
+  function syncMeta() { var m = get(SYNC, {}); return m && typeof m === 'object' ? m : {}; }
+  function setMeta(patch) { var m = Object.assign(syncMeta(), patch); try { localStorage.setItem(SYNC, JSON.stringify(m)); } catch (e) { /* storage full: status only */ } return m; }
+  function isOnline() { return navigator.onLine !== false; }
+  function currentPayload() {
+    return S.buildPayload(G.buildBackup({ sets: sets, well: well, blocks: blocks, notes: notes, cardio: cardio, settings: settings, freelog: freelog, coach: coach }), [getKey(), getToken()]);
+  }
+  function whenText(iso) {
+    var t = Date.parse(iso); if (!isFinite(t)) return 'an unknown date';
+    return new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' (' + S.ago(Date.now() - t) + ')';
+  }
+  var syncing = false;
+  // force: the "Back up now" button (skips the "unchanged" and "shrunk" checks). Resolves {ok, retry} for the scheduler.
+  function runBackup(force) {
+    var token = getToken(); if (!token) return Promise.resolve({ ok: false, retry: false });
+    if (!isOnline()) { setMeta({ err: 'Offline: it will back up when you are back online.', errCode: 'offline' }); renderSync(); return Promise.resolve({ ok: false, retry: true }); }
+    var p = currentPayload(), m = syncMeta();
+    if (!p.ok) { setMeta({ err: p.error, errCode: 'secret' }); renderSync(); return Promise.resolve({ ok: false, retry: false }); }
+    if (!m.gistId && p.counts.total === 0) { // a fresh phone: don't make an empty gist that looks newer than the real one
+      if (force) { setMeta({ err: 'Nothing to back up yet. On a new phone, restore first (below).', errCode: 'empty' }); renderSync(); }
+      return Promise.resolve({ ok: true, skipped: true });
+    }
+    if (!force && m.gistId && m.lastHash === p.hash) return Promise.resolve({ ok: true, skipped: true });
+    if (!force && m.gistId && m.lastCount >= 20 && p.counts.total < m.lastCount / 2) {
+      setMeta({ err: 'Not backed up: this phone has far fewer records (' + p.counts.total + ') than the last backup (' + m.lastCount + '), so the backup was left alone. If that is expected, tap Back up now.', errCode: 'shrink' });
+      renderSync(); return Promise.resolve({ ok: false, retry: false });
+    }
+    syncing = true; renderSync();
+    return S.pushBackup(fetch.bind(window), token, m.gistId || null, p.text).then(function (r) {
+      syncing = false;
+      if (r.ok) setMeta({ gistId: r.gistId, lastOk: new Date().toISOString(), lastHash: p.hash, lastCount: p.counts.total, err: '', errCode: '' });
+      else setMeta({ err: r.error, errCode: r.code });
+      renderSync();
+      return { ok: r.ok, retry: !r.ok && ['offline', 'rate', 'server', 'unknown'].indexOf(r.code) >= 0 };
+    });
+  }
+  var sched = S.createScheduler({ run: runBackup, isOnline: isOnline, now: function () { return Date.now(); },
+    setTimer: function (fn, ms) { return setTimeout(fn, ms); }, clearTimer: function (id) { clearTimeout(id); } });
+  dataChanged = function () { if (getToken()) sched.notify(); };
+  window.addEventListener('online', function () { sched.online(); });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') sched.flush(); });
+
+  function renderSync() {
+    var t = getToken(), m = syncMeta(), msg;
+    $('ghHave').hidden = !t; $('ghNew').hidden = !!t; $('ghMasked').textContent = S.maskToken(t);
+    $('syncNow').disabled = !t || syncing;
+    var last = m.lastOk ? 'Last backed up ' + S.ago(Date.now() - Date.parse(m.lastOk)) : '';
+    if (!t) msg = 'Off. Add a token to turn on automatic backup.' + (last ? ' (' + last + '.)' : '');
+    else if (syncing) msg = 'Backing up…';
+    else if (m.err) msg = m.err + (last ? ' ' + last + '.' : '');
+    else if (last) msg = last + (sched.pending() ? '. A newer change goes up shortly.' : '.');
+    else msg = 'On. The first backup goes up after your next change, or tap Back up now.';
+    if (m.gistId) msg += ' Gist id: ' + m.gistId + '.';
+    $('syncStatus').textContent = msg;
+    $('syncNewGist').hidden = !t || m.errCode !== 'gone';
+  }
+  setInterval(function () { if (!$('viewData').hidden) renderSync(); }, 60000);
+
+  $('ghNew').onsubmit = function (e) {
+    e.preventDefault();
+    var t = $('ghInput').value.trim();
+    if (!S.looksLikeToken(t)) { $('syncStatus').textContent = 'That doesn\'t look like a GitHub token (classic ones start with ghp_).'; return; }
+    if (!storeToken(t)) { $('syncStatus').textContent = 'Could not save the token: storage is unavailable in this browser mode.'; return; }
+    $('ghInput').value = ''; setMeta({ err: '', errCode: '' }); renderSync();
+    sched.runNow().then(renderSync);
+  };
+  var rmArmed = 0; // two taps instead of window.confirm (blocked in some views)
+  $('ghRemove').onclick = function () {
+    var b = this;
+    if (Date.now() - rmArmed > 4000) { rmArmed = Date.now(); b.textContent = 'Tap again to remove'; setTimeout(function () { b.textContent = 'Remove token'; }, 4000); return; }
+    rmArmed = 0; b.textContent = 'Remove token'; storeToken(''); renderSync();
+    $('restoreNote').textContent = 'Token removed from this phone. The backup gist stays on GitHub.';
+  };
+  $('syncNow').onclick = function () { if (getToken()) { setMeta({ err: '', errCode: '' }); sched.runNow().then(renderSync); } };
+  $('syncNewGist').onclick = function () { setMeta({ gistId: null, lastHash: null, lastCount: null, err: '', errCode: '' }); sched.runNow().then(renderSync); };
+
+  // Restore: find the backup, show what it holds, and only merge after an in-page "Restore it" tap.
+  var pendingRestore = null;
+  function findAndAsk(gistId) {
+    var token = getToken(), own = syncMeta().gistId;
+    pendingRestore = null; $('restoreAsk').hidden = true; $('restoreNote').textContent = 'Looking for the backup…';
+    var id = gistId ? Promise.resolve({ ok: true, gistId: gistId })
+      : own ? Promise.resolve({ ok: true, gistId: own })
+      : token ? S.findBackupGist(fetch.bind(window), token)
+      : Promise.resolve({ ok: false, error: 'Add your GitHub token first, or paste the gist id below.' });
+    id.then(function (f) { return f.ok ? S.fetchBackup(fetch.bind(window), token, f.gistId) : f; }).then(function (r) {
+      if (!r.ok) { $('restoreNote').textContent = r.error; return; }
+      pendingRestore = r;
+      $('restoreAskText').textContent = 'Backup from ' + whenText(r.exported || r.updated) + ': ' + S.countsText(r.counts) +
+        '. Merge it into this phone? Only missing records are added; nothing here is deleted or overwritten.';
+      $('restoreNote').textContent = ''; $('restoreAsk').hidden = false;
+    });
+  }
+  $('syncRestore').onclick = function () { findAndAsk(null); };
+  $('gistIdGo').onclick = function () {
+    var id = S.parseGistId($('gistIdInput').value);
+    if (!id) { $('restoreNote').textContent = 'That isn\'t a gist id. It\'s the long code at the end of the gist link.'; return; }
+    findAndAsk(id);
+  };
+  $('restoreNo').onclick = function () { pendingRestore = null; $('restoreAsk').hidden = true; $('restoreNote').textContent = 'Cancelled. Nothing changed.'; };
+  $('restoreYes').onclick = function () {
+    var r = pendingRestore; if (!r) return;
+    pendingRestore = null; $('restoreAsk').hidden = true;
+    var msg = mergeBackup(r.data);
+    if (!syncMeta().gistId && r.gistId) { setMeta({ gistId: r.gistId, lastHash: null, err: '', errCode: '' }); msg += ' Future backups go to this gist.'; }
+    $('restoreNote').textContent = msg; $('gistIdInput').value = ''; renderSync();
+  };
+
+  function checkPersist() {
+    var n = $('persistNote'), st = navigator.storage;
+    if (!st || !st.persisted) { n.textContent = 'Storage: this browser can\'t say whether it is protected from automatic clearing. The cloud backup covers that.'; return; }
+    st.persisted().then(function (p) { return p || (st.persist ? st.persist() : false); }).then(function (p) {
+      n.textContent = p ? 'Storage: protected from automatic clearing. Clearing Chrome\'s site data or uninstalling still wipes it, so keep the cloud backup on.'
+        : 'Storage: not protected from automatic clearing (Chrome decides; installing the app to the home screen usually helps). The cloud backup covers it either way.';
+    }).catch(function () { n.textContent = 'Storage: could not check whether it is protected.'; });
+  }
 
   // ---------- boot ----------
   var deferred = null;
@@ -1096,7 +1226,10 @@
     if (!deferred) return; deferred.prompt(); deferred.userChoice.finally(function () { deferred = null; $('installBtn').hidden = true; });
   });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+  setTimeout(checkPersist, 0); // never blocks startup
+  setTimeout(function () { // changes made since the last cloud backup (e.g. the app was closed inside the 30 s wait) go up now
+    if (!getToken()) return; var p = currentPayload(); if (p.ok && p.hash !== syncMeta().lastHash) sched.notify();
+  }, 2000);
   $('today').textContent = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   applyTheme();
   showView('viewCoach');
