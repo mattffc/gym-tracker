@@ -354,8 +354,15 @@
       'and text: a complete, self-contained description the daily coach will plan from (weekly structure, days per week, main lifts and accessories per day, rep ranges, RPE targets, progression rules, deload). ' +
       'Otherwise return block: null. Keep reply conversational and short (under 150 words unless I ask for detail); summarise any block change in reply.\n\n' +
       buildContext(state, today, opts);
-    var msgs = (chat || []).slice(-20).map(function (m) { return { role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') }; });
+    var msgs = [];
+    (chat || []).slice(-20).forEach(function (m) {
+      var role = m.role === 'assistant' ? 'assistant' : 'user', text = String(m.content || '').trim(), last = msgs[msgs.length - 1];
+      if (!text) return;
+      if (last && last.role === role) last.content += '\n\n' + text; // e.g. a resend after a failed call
+      else msgs.push({ role: role, content: text });
+    });
     while (msgs.length && msgs[0].role !== 'user') msgs.shift();
+    while (msgs.length && msgs[msgs.length - 1].role !== 'user') msgs.pop();
     return base(opts.model, sys, msgs, BLOCK_SCHEMA, 12000, 'medium');
   }
 

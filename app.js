@@ -1,18 +1,38 @@
-/* Gym Tracker v2: 4-week blocks with a row per prescribed set (target vs actual RPE), daily check-ins
-   (sleep, stress, bodyweight), a coach dashboard, and a block report to hand to Claude for the next block. */
+/* Gym Tracker v3: an AI coach on top of the v2 log. Coach tab: one tap parses any new free-text log into
+   structured records, then plans today inside the current block (loads clamped by code). Block tab: a chat
+   that writes the block. The v2 block sheet, check-ins, progress charts and data tools still run underneath. */
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
-  var C = window.GymCalc;
+  var C = window.GymCalc, G = window.GymCoach;
   var K = { sets: 'gymtracker.sets.v1', well: 'gymtracker.well.v1', blocks: 'gymtracker.blocks.v1',
     settings: 'gymtracker.settings.v1', notes: 'gymtracker.daynotes.v1', sel: 'gymtracker.sel.v2', stat: 'gymtracker.stat.v1',
-    cardio: 'gymtracker.cardio.v1' };
+    cardio: 'gymtracker.cardio.v1', freelog: 'gymtracker.freelog.v1', coach: 'gymtracker.coach.v1', schema: 'gymtracker.schema',
+    premig: 'gymtracker.premigration.v2' };
+  // The API key lives in its own slot, never inside settings (settings goes into backups).
+  var KEY_SLOT = 'gymtracker.apikey.v1';
 
   function get(k, d) { try { var v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } }
   function put(k, v) {
     try { localStorage.setItem(k, JSON.stringify(v)); return true; }
     catch (e) { alert('Could not save: storage is unavailable in this browser mode.'); return false; }
   }
+  function getKey() { try { return localStorage.getItem(KEY_SLOT) || ''; } catch (e) { return ''; } }
+  function storeKey(k) { try { if (k) localStorage.setItem(KEY_SLOT, k); else localStorage.removeItem(KEY_SLOT); return true; } catch (e) { return false; } }
+
+  // ---------- storage migration (v2 -> v3): add the coach stores, never drop anything ----------
+  (function migrateStorage() {
+    var raw = { sets: get(K.sets, null), well: get(K.well, null), cardio: get(K.cardio, null), settings: get(K.settings, null),
+      freelog: get(K.freelog, null), coach: get(K.coach, null), schema: get(K.schema, null) };
+    if (raw.schema >= G.SCHEMA_VERSION) return;
+    try { // one-off safety copy of the v2 data before the first migration
+      if (!localStorage.getItem(K.premig) && (raw.sets || raw.settings)) localStorage.setItem(K.premig, JSON.stringify({ at: new Date().toISOString(), sets: raw.sets, well: raw.well, cardio: raw.cardio, settings: raw.settings }));
+    } catch (e) { /* storage full: carry on, the migration itself never deletes */ }
+    var m = G.migrate(raw), v = m.values;
+    if (m.changed.indexOf('sets.id') >= 0) put(K.sets, v.sets);
+    if (v.apiKey && !getKey()) storeKey(v.apiKey);
+    put(K.settings, v.settings); put(K.freelog, v.freelog); put(K.coach, v.coach); put(K.schema, v.schema);
+  })();
   function todayStr() {
     var d = new Date();
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -44,6 +64,11 @@
   var notes = get(K.notes, {}); // 'blockId|week|day' -> {text, updated}
   var cardio = get(K.cardio, []); // [{id, date, type, where, min, km, speed, incline, hr, hrMax, rpe, garmin, note}]
   settings.hr = settings.hr || {}; // {age, restHr, maxHr}
+  settings.model = settings.model || G.DEFAULT_MODEL;
+  var freelog = get(K.freelog, {}); // date -> {text, updated, parsedHash, summary, parsedAt}
+  var coach = Object.assign({ about: '', block: null, blockHistory: [], chat: [], plans: {} }, get(K.coach, {}));
+  function saveCoach() { return put(K.coach, coach); }
+  function coachState() { return { sets: sets, well: well, cardio: cardio, freelog: freelog, coach: coach, settings: settings, legacyBlock: activeBlock() }; }
 
   function saveSets() { return put(K.sets, sets); }
   function setKey(b, wi, di, ei, si) { return b.id + '|' + wi + '|' + di + '|' + ei + '|' + si; }
@@ -60,11 +85,12 @@
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { if (settings.theme === 'system') applyTheme(); });
 
   // ---------- tabs ----------
-  var VIEWS = ['viewTrain', 'viewBody', 'viewStats', 'viewData'];
+  var VIEWS = ['viewCoach', 'viewBlock', 'viewTrain', 'viewBody', 'viewStats', 'viewData'];
   function showView(id) {
+    if (VIEWS.indexOf(id) < 0) id = 'viewCoach';
     VIEWS.forEach(function (v) { $(v).hidden = v !== id; });
     document.querySelectorAll('.tab').forEach(function (t) { var on = t.dataset.view === id; t.classList.toggle('on', on); t.setAttribute('aria-selected', on); });
-    ({ viewTrain: renderTrain, viewBody: renderBody, viewStats: renderStats, viewData: renderData })[id]();
+    ({ viewCoach: renderCoach, viewBlock: renderBlock, viewTrain: renderTrain, viewBody: renderBody, viewStats: renderStats, viewData: renderData })[id]();
     window.scrollTo(0, 0);
   }
   document.querySelectorAll('.tab').forEach(function (t) { t.onclick = function () { showView(t.dataset.view); }; });
@@ -588,11 +614,281 @@
     });
     var drawn = lineChart($('vo2Chart'), est, 'ml/kg/min');
     var h = settings.hr, need = !num(h.restHr) || !(num(h.age) || num(h.maxHr));
-    $('vo2Note').textContent = !cardio.length ? 'Log treadmill sessions on the Train tab to track cardio fitness.'
+    $('vo2Note').textContent = !cardio.length ? 'Log cardio in the Coach tab (free text) or on the Sheet tab to track cardio fitness.'
       : need ? 'Add your age and resting HR in Data → Settings to get VO2max estimates.'
       : (drawn ? 'Each point is one session: treadmill work rate (ACSM equations) scaled by how high your HR was relative to your reserve. ' : 'Log two or more treadmill sessions with avg HR to see a trend. ') +
         'Single sessions are noisy (±10%); watch the trend over weeks, and compare like with like (same machine, same kind of session).';
   }
+
+  // ---------- COACH (daily) ----------
+  var busy = false;
+  function knownNames() {
+    var n = {}; sets.forEach(function (s) { n[C.normName(s.ex)] = s.ex; });
+    return Object.keys(n).map(function (k) { return n[k]; });
+  }
+  function showErr(box, textEl, msg, goBtn) {
+    $(box).hidden = !msg; $(textEl).textContent = msg || '';
+    if (goBtn) $(goBtn).hidden = !(msg && /Data → AI coach|API key/.test(msg));
+  }
+  function status(id, msg) { $(id).hidden = !msg; $(id).textContent = msg || ''; }
+  // Writes one parsed day into the structured stores, replacing what an earlier parse of the same log
+  // produced (src 'log' + logDate). Check-in fields only fill blanks, so typed-in check-ins win.
+  function applyParsedDay(day, text) {
+    var d = day.date;
+    sets = sets.filter(function (s) { return !(s.src === 'log' && s.logDate === d); });
+    day.sets.forEach(function (s) {
+      var o = { id: uid(), date: d, ex: s.ex, kg: s.kg, reps: s.reps, src: 'log', logDate: d };
+      if (s.rpe != null) o.rpe = s.rpe;
+      sets.push(o);
+    });
+    sets.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    cardio = cardio.filter(function (c) { return !(c.src === 'log' && c.logDate === d); });
+    day.cardio.forEach(function (c) { cardio.push(Object.assign({ id: uid(), date: d, src: 'log', logDate: d }, c)); });
+    cardio.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    if (day.checkin) {
+      var w = Object.assign({}, well[d] || {});
+      Object.keys(day.checkin).forEach(function (k) { if (w[k] == null || w[k] === '') w[k] = day.checkin[k]; });
+      well[d] = w;
+    }
+    var summary = G.parseSummary(day);
+    freelog[d] = Object.assign({}, freelog[d], { parsedHash: G.hashText(text), summary: summary, parsedAt: new Date().toISOString() });
+    return summary;
+  }
+  function saveAllParsed() { saveSets(); put(K.cardio, cardio); put(K.well, well); put(K.freelog, freelog); }
+
+  // Step (a): read any new or edited free-text logs. Resolves to [{date, summary}] or rejects with a message.
+  function parsePending() {
+    saveLog();
+    var dates = G.unparsedLogs(freelog);
+    if (!dates.length) return Promise.resolve([]);
+    status('planStatus', 'Reading your log' + (dates.length > 1 ? 's (' + dates.length + ' days)' : '') + '…');
+    var logs = dates.map(function (d) { return { date: d, text: freelog[d].text }; });
+    return G.callClaude(fetch.bind(window), getKey(), G.parseRequest(logs, knownNames(), { model: settings.model })).then(function (r) {
+      if (!r.ok) throw new Error(r.error);
+      var v = G.validateParse(r.json, dates);
+      if (!v.ok) throw new Error('Could not read the log (' + v.errors.slice(0, 2).join('; ') + '). Try rewording it.');
+      var got = {}, out = [];
+      v.days.forEach(function (day) { got[day.date] = 1; out.push({ date: day.date, summary: applyParsedDay(day, freelog[day.date].text) }); });
+      // A date the model skipped still counts as read (nothing recognised), so it isn't re-sent forever.
+      dates.forEach(function (d) { if (!got[d]) out.push({ date: d, summary: applyParsedDay({ date: d, sets: [], cardio: [], checkin: null, unclear: ['nothing recognised'] }, freelog[d].text) }); });
+      saveAllParsed();
+      return out;
+    });
+  }
+  function renderParsed(list) {
+    var ul = $('parsedList'); ul.textContent = '';
+    (list || []).forEach(function (p) {
+      var li = el('li');
+      li.appendChild(el('span', 'pd', shortDate(p.date)));
+      li.appendChild(el('span', 'ps', p.summary));
+      var fix = el('button', 'ghost small', 'Fix'); fix.setAttribute('aria-label', 'Fix the log for ' + p.date);
+      fix.onclick = function () { openLog(p.date); };
+      li.appendChild(fix); ul.appendChild(li);
+    });
+  }
+  function createPlan() {
+    if (busy) return;
+    showErr('planErr', 'planErrText', '', 'planErrGo');
+    if (!getKey()) { showErr('planErr', 'planErrText', 'No API key yet. Add one in Data → AI coach.', 'planErrGo'); return; }
+    if (navigator.onLine === false) { showErr('planErr', 'planErrText', G.friendlyError(0, null, true)); return; }
+    busy = true; $('planBtn').disabled = true;
+    var today = todayStr();
+    parsePending().then(function (parsed) {
+      renderParsed(parsed); renderLogList();
+      status('planStatus', 'Planning today…');
+      return G.callClaude(fetch.bind(window), getKey(), G.planRequest(coachState(), today, { model: settings.model })).then(function (r) {
+        if (!r.ok) throw new Error(r.error);
+        var v = G.validatePlan(r.json);
+        if (!v.ok) throw new Error('The plan came back empty. Try again.');
+        var lines = G.clampPlan(v.lines, sets, today); // guardrail: the code, not the model, has the last word on load
+        coach.plans[today] = { created: new Date().toISOString(), model: r.model || settings.model, lines: lines, pain: v.pain, note: v.note,
+          cardio: v.cardio, parsed: parsed };
+        saveCoach();
+        if (navigator.vibrate) navigator.vibrate(30);
+      });
+    }).catch(function (e) {
+      showErr('planErr', 'planErrText', e && e.message ? e.message : String(e), 'planErrGo');
+    }).then(function () {
+      busy = false; $('planBtn').disabled = false; status('planStatus', '');
+      renderPlan();
+    });
+  }
+  function renderPlan() {
+    var today = todayStr(), p = coach.plans[today], shownDate = today;
+    if (!p) { // show the most recent plan, labelled, so there is always something to look at offline
+      var ds = Object.keys(coach.plans).sort(); shownDate = ds[ds.length - 1]; p = shownDate ? coach.plans[shownDate] : null;
+    }
+    var ol = $('planList'); ol.textContent = '';
+    $('planPain').textContent = ''; $('planNote').textContent = '';
+    $('planBtn').textContent = coach.plans[today] ? 'Re-plan today' : 'Create today\'s plan';
+    $('planEmpty').hidden = !!p;
+    if (!busy && p && p.parsed && shownDate === today && !$('parsedList').children.length) renderParsed(p.parsed);
+    if (!p) { $('planMeta').textContent = ''; return; }
+    $('planMeta').textContent = (shownDate === today ? 'Planned ' : 'Last plan, ' + shortDate(shownDate) + ', ') +
+      new Date(p.created).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    p.lines.forEach(function (l) {
+      var li = el('li'), top = el('div', 'pl');
+      top.appendChild(el('b', null, l.exercise));
+      top.appendChild(el('span', 'pv', l.sets + '×' + l.reps + (l.kg != null && l.kg > 0 ? ' @ ' + l.kg + ' kg' : '')));
+      li.appendChild(top);
+      if (l.reason) li.appendChild(el('span', 'pr', l.reason));
+      if (l.clamped) li.appendChild(el('span', 'pc', 'Capped from ' + l.clamped.from + ' kg (' + l.clamped.why + ')'));
+      ol.appendChild(li);
+    });
+    if (G.PRESCRIBE_CARDIO) (p.cardio || []).forEach(function (c) { var li = el('li'); li.appendChild(el('b', null, c.type + ' ' + (c.minutes || '') + ' min')); li.appendChild(el('span', 'pr', c.detail + (c.reason ? ' (' + c.reason + ')' : ''))); ol.appendChild(li); });
+    (p.pain || []).forEach(function (t) { $('planPain').appendChild(el('li', 'bad', t)); });
+    $('planNote').textContent = p.note || '';
+  }
+
+  // Free-text log, saved per date
+  var logTimer = null;
+  function saveLog() {
+    var d = $('logDate').value, t = $('logText').value;
+    if (!d) return;
+    clearTimeout(logTimer);
+    var prev = freelog[d];
+    if (prev && prev.text === t) return;
+    if (t.trim()) freelog[d] = Object.assign({}, prev, { text: t, updated: new Date().toISOString() });
+    else if (prev) { // emptied: keep the record (and its parsed sets) only if it was read before
+      if (prev.parsedHash) freelog[d] = Object.assign({}, prev, { text: '', updated: new Date().toISOString() }); else delete freelog[d];
+    }
+    put(K.freelog, freelog);
+    $('logSaved').textContent = t.trim() ? 'Saved. ' + (freelog[d].parsedHash === G.hashText(t) ? 'Already read.' : 'The next plan reads it.') : '';
+    renderLogList();
+  }
+  function openLog(d) {
+    saveLog();
+    $('logDate').value = d; $('logText').value = freelog[d] ? freelog[d].text : '';
+    $('logSaved').textContent = freelog[d] && freelog[d].summary ? freelog[d].summary : '';
+    $('logText').focus(); $('logText').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function renderLogList() {
+    var ul = $('logList'); ul.textContent = '';
+    Object.keys(freelog).sort().reverse().filter(function (d) { return String(freelog[d].text || '').trim(); }).slice(0, 10).forEach(function (d) {
+      var f = freelog[d], li = el('li', 'hist'), top = el('div', 'hrow');
+      var read = f.parsedHash === G.hashText(f.text);
+      top.appendChild(el('span', 'name', shortDate(d)));
+      top.appendChild(el('span', 'num' + (read ? '' : ' pending'), read ? 'read' : 'not read yet'));
+      li.appendChild(top);
+      li.appendChild(el('span', 'muted', read && f.summary ? f.summary : f.text.slice(0, 140)));
+      li.onclick = function () { openLog(d); };
+      ul.appendChild(li);
+    });
+  }
+  function renderCoach() {
+    if (!$('logDate').value) { $('logDate').value = todayStr(); $('logText').value = freelog[todayStr()] ? freelog[todayStr()].text : ''; }
+    renderPlan(); renderLogList();
+  }
+  $('planBtn').onclick = createPlan;
+  $('planErrGo').onclick = function () { showView('viewData'); $('aiCard').scrollIntoView({ behavior: 'smooth' }); };
+  $('logText').addEventListener('input', function () { clearTimeout(logTimer); $('logSaved').textContent = 'Saving…'; logTimer = setTimeout(saveLog, 600); });
+  $('logText').addEventListener('blur', saveLog);
+  $('logDate').addEventListener('change', function () { var d = this.value; if (!d) return; $('logText').value = freelog[d] ? freelog[d].text : ''; $('logSaved').textContent = freelog[d] && freelog[d].summary ? freelog[d].summary : ''; });
+  $('logDate').addEventListener('focus', function () { saveLog(); });
+  $('logParse').onclick = function () {
+    if (busy) return;
+    showErr('planErr', 'planErrText', '', 'planErrGo');
+    if (!getKey()) { showErr('planErr', 'planErrText', 'No API key yet. Add one in Data → AI coach.', 'planErrGo'); $('planErr').scrollIntoView({ behavior: 'smooth' }); return; }
+    busy = true; $('logParse').disabled = true; $('logSaved').textContent = 'Reading…';
+    parsePending().then(function (parsed) {
+      renderParsed(parsed); renderLogList();
+      var d = $('logDate').value, f = freelog[d];
+      $('logSaved').textContent = parsed.length ? (f && f.summary ? f.summary : 'Read.') : 'Nothing new to read.';
+    }).catch(function (e) { $('logSaved').textContent = e.message || String(e); })
+      .then(function () { busy = false; $('logParse').disabled = false; status('planStatus', ''); });
+  };
+
+  // ---------- BLOCK (zoom-out chat) ----------
+  function renderBlock() {
+    var b = coach.block, box = $('blockBox'); box.textContent = '';
+    if (!b) {
+      var lb = activeBlock();
+      box.appendChild(el('p', 'muted', 'No AI block yet. Until you agree one below, the daily coach plans from your imported programme' + (lb ? ' ("' + lb.name + '")' : '') + '.'));
+      $('blockMeta').textContent = '';
+    } else {
+      box.appendChild(el('h3', null, b.name));
+      var facts = [];
+      if (b.start) facts.push('from ' + shortDate(b.start)); if (b.length_weeks) facts.push(b.length_weeks + ' weeks');
+      if (b.start && b.length_weeks) { var wk = Math.floor(C.daysBetween(b.start, todayStr()) / 7) + 1; if (wk >= 1 && wk <= b.length_weeks) facts.push('now week ' + wk); }
+      if (b.main_lifts && b.main_lifts.length) facts.push(b.main_lifts.join(', '));
+      if (facts.length) box.appendChild(el('p', 'muted', facts.join(' · ')));
+      if (b.weekly_progression) { box.appendChild(el('h4', null, 'Progression')); box.appendChild(el('p', null, b.weekly_progression)); }
+      if (b.deload) { box.appendChild(el('h4', null, 'Deload')); box.appendChild(el('p', null, b.deload)); }
+      box.appendChild(el('h4', null, 'The block'));
+      box.appendChild(el('p', 'pre', b.text));
+      $('blockMeta').textContent = 'updated ' + shortDate(b.updated);
+    }
+    var hl = $('blockHistList'); hl.textContent = '';
+    (coach.blockHistory || []).slice().reverse().forEach(function (h) {
+      var li = el('li', 'hist'); li.appendChild(el('span', 'name', h.name + ' (' + shortDate(h.updated) + ')')); li.appendChild(el('span', 'muted pre', h.text)); hl.appendChild(li);
+    });
+    $('blockHist').hidden = !(coach.blockHistory || []).length;
+    $('aboutText').value = coach.about || '';
+    renderChat();
+  }
+  function renderChat() {
+    var box = $('chatList'); box.textContent = '';
+    coach.chat.forEach(function (m) {
+      var d = el('div', 'msg ' + (m.role === 'assistant' ? 'ai' : 'me'));
+      d.appendChild(el('p', 'pre', m.content));
+      if (m.blockChanged) d.appendChild(el('span', 'tag', 'Block updated'));
+      box.appendChild(d);
+    });
+    if (!coach.chat.length) box.appendChild(el('p', 'muted', 'Start with your goal and constraints. The coach can see your history, metrics and About me notes.'));
+  }
+  function sendChat() {
+    if (busy) return;
+    var t = $('chatText').value.trim(), last = coach.chat[coach.chat.length - 1];
+    showErr('chatErr', 'chatErrText', '');
+    if (!t && !(last && last.role === 'user')) return; // empty send = retry a failed message
+    if (!getKey()) { showErr('chatErr', 'chatErrText', 'No API key yet. Add one in Data → AI coach.'); return; }
+    if (t) { coach.chat.push({ role: 'user', content: t, ts: new Date().toISOString() }); saveCoach(); $('chatText').value = ''; renderChat(); }
+    busy = true; $('chatSend').disabled = true; status('chatStatus', 'Coach is thinking…');
+    var today = todayStr();
+    G.callClaude(fetch.bind(window), getKey(), G.blockRequest(coachState(), coach.chat, today, { model: settings.model })).then(function (r) {
+      if (!r.ok) throw new Error(r.error);
+      var v = G.validateBlock(r.json);
+      if (!v.ok) throw new Error('The coach\'s reply was unreadable. Tap Send to retry.');
+      if (v.block) {
+        if (coach.block) { coach.blockHistory.push(coach.block); coach.blockHistory = coach.blockHistory.slice(-10); }
+        v.block.updated = today;
+        if (!v.block.start) v.block.start = C.mondayOf(today);
+        coach.block = v.block;
+      }
+      coach.chat.push({ role: 'assistant', content: v.reply, ts: new Date().toISOString(), blockChanged: !!v.block });
+      saveCoach();
+    }).catch(function (e) {
+      showErr('chatErr', 'chatErrText', (e.message || String(e)) + ' Your message is saved; tap Send (empty) to retry.');
+    }).then(function () { busy = false; $('chatSend').disabled = false; status('chatStatus', ''); renderBlock(); $('chatSend').scrollIntoView({ block: 'end' }); });
+  }
+  $('chatSend').onclick = sendChat;
+  $('chatClear').onclick = function () { if (coach.chat.length && confirm('Clear the chat? The block itself is kept.')) { coach.chat = []; saveCoach(); renderChat(); } };
+  var aboutTimer = null;
+  function saveAbout() { coach.about = $('aboutText').value.trim(); saveCoach(); $('aboutSaved').textContent = 'Saved.'; }
+  $('aboutText').addEventListener('input', function () { clearTimeout(aboutTimer); $('aboutSaved').textContent = 'Saving…'; aboutTimer = setTimeout(saveAbout, 600); });
+  $('aboutText').addEventListener('blur', function () { clearTimeout(aboutTimer); saveAbout(); });
+
+  // ---------- AI settings ----------
+  function renderAi() {
+    var k = getKey();
+    $('keyHave').hidden = !k; $('keyNew').hidden = !!k;
+    $('keyMasked').textContent = G.maskKey(k);
+    $('modelInput').value = settings.model || G.DEFAULT_MODEL;
+    var dl = $('modelList'); dl.textContent = '';
+    G.MODELS.forEach(function (m) { var o = el('option'); o.value = m; dl.appendChild(o); });
+    $('aiNote').textContent = 'Default ' + G.DEFAULT_MODEL + '. Each plan costs roughly a cent or two on Sonnet.';
+  }
+  $('keyNew').onsubmit = function (e) {
+    e.preventDefault();
+    var k = $('keyInput').value.trim();
+    if (!/^sk-ant-/.test(k)) { $('aiNote').textContent = 'That doesn\'t look like an Anthropic key (they start with sk-ant-).'; return; }
+    if (storeKey(k)) { $('keyInput').value = ''; renderAi(); $('aiNote').textContent = 'Key saved on this phone.'; }
+    else $('aiNote').textContent = 'Could not save the key: storage is unavailable in this browser mode.';
+  };
+  $('keyRemove').onclick = function () { if (confirm('Remove the API key from this phone?')) { storeKey(''); renderAi(); $('aiNote').textContent = 'Key removed.'; } };
+  $('modelInput').addEventListener('change', function () {
+    var m = this.value.trim(); settings.model = /^claude-[a-z0-9.-]+$/.test(m) ? m : G.DEFAULT_MODEL; this.value = settings.model; put(K.settings, settings);
+  });
 
   // ---------- DATA ----------
   function download(name, text, type) {
@@ -659,7 +955,10 @@
       }),
       heart_rate: { age: num(settings.hr.age), resting_hr: num(settings.hr.restHr), max_hr: num(settings.hr.maxHr), max_hr_used: C.hrMax(settings.hr) },
       signals_now: C.signals(C.weeklyStats(sets, well), sets, todayStr()).map(function (s) { return s.text; }),
-      programme_format: FORMAT.note
+      programme_format: FORMAT.note,
+      free_text_logs: Object.keys(freelog).filter(function (d) { return d >= C.addDays(from, -28) && d <= to && String(freelog[d].text || '').trim(); }).sort()
+        .map(function (d) { return { date: d, text: freelog[d].text, read_as: freelog[d].summary || null }; }),
+      ai_block: coach.block, about_me: coach.about || ''
     };
   }
   function reportFile() {
@@ -702,6 +1001,7 @@
     $('s1rmSquat').value = settings.oneRM.squat || ''; $('s1rmBench').value = settings.oneRM.bench || ''; $('s1rmDead').value = settings.oneRM.deadlift || '';
     $('theme').value = settings.theme || 'light';
     $('sAge').value = settings.hr.age || ''; $('sRestHr').value = settings.hr.restHr || ''; $('sMaxHr').value = settings.hr.maxHr || '';
+    renderAi();
   }
   $('impProg').onclick = function () { $('impProgFile').click(); };
   $('impProgFile').onchange = function () {
@@ -736,8 +1036,9 @@
 
   $('expJson').onclick = function () {
     download('gym-tracker-backup-' + todayStr() + '.json',
-      JSON.stringify({ app: 'gym-tracker', version: 2, exported: new Date().toISOString(), sets: sets, well: well, blocks: blocks, notes: notes, cardio: cardio, settings: settings }, null, 1), 'application/json');
-    $('backupNote').textContent = 'Saved ' + sets.length + ' sets, ' + Object.keys(well).length + ' check-ins, ' + cardio.length + ' cardio sessions, ' + blocks.length + ' blocks.';
+      JSON.stringify(G.buildBackup({ sets: sets, well: well, blocks: blocks, notes: notes, cardio: cardio, settings: settings, freelog: freelog, coach: coach }), null, 1), 'application/json');
+    $('backupNote').textContent = 'Saved ' + sets.length + ' sets, ' + Object.keys(well).length + ' check-ins, ' + cardio.length + ' cardio sessions, ' +
+      Object.keys(freelog).length + ' log days, ' + Object.keys(coach.plans).length + ' plans, ' + blocks.length + ' blocks. Your API key is not in the file.';
   };
   $('expCsv').onclick = function () {
     var rows = [['date', 'week', 'day', 'exercise', 'kg', 'reps', 'rpe_actual', 'rpe_target', 'reps_target', 'pct_1rm', 'e1rm']].concat(sets.map(function (s) {
@@ -775,7 +1076,15 @@
       var cids = {}; cardio.forEach(function (c) { cids[c.id] = 1; });
       var nc = (data.cardio || []).filter(function (c) { return c && c.id && c.date && !cids[c.id]; });
       cardio = cardio.concat(nc).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; }); put(K.cardio, cardio);
-      $('backupNote').textContent = 'Restored ' + add.length + ' new sets, ' + nw + ' check-ins, ' + nn + ' day notes, ' + nc.length + ' cardio sessions, ' + nb + ' blocks.';
+      var nl = 0; Object.keys(data.freelog || {}).forEach(function (d) { if (!freelog[d] && data.freelog[d]) { freelog[d] = data.freelog[d]; nl++; } }); put(K.freelog, freelog);
+      var dc = data.coach || {}, np = 0;
+      Object.keys(dc.plans || {}).forEach(function (d) { if (!coach.plans[d]) { coach.plans[d] = dc.plans[d]; np++; } });
+      if (!coach.about && dc.about) coach.about = dc.about;
+      if (!coach.block && dc.block) coach.block = dc.block;
+      if (!coach.chat.length && Array.isArray(dc.chat)) coach.chat = dc.chat;
+      if (!coach.blockHistory.length && Array.isArray(dc.blockHistory)) coach.blockHistory = dc.blockHistory;
+      saveCoach();
+      $('backupNote').textContent = 'Restored ' + add.length + ' new sets, ' + nw + ' check-ins, ' + nn + ' day notes, ' + nc.length + ' cardio sessions, ' + nl + ' log days, ' + np + ' plans, ' + nb + ' blocks.';
     }).catch(function () { $('backupNote').textContent = 'That file is not a Gym Tracker backup.'; });
     input.value = '';
   };
@@ -790,5 +1099,5 @@
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
   $('today').textContent = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
   applyTheme();
-  renderTrain();
+  showView('viewCoach');
 })();

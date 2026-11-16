@@ -104,6 +104,9 @@ function strictAll(s) {
 var br = G.blockRequest(state, [{ role: 'assistant', content: 'hi' }, { role: 'user', content: 'goal: 130 bench' }], TODAY);
 assert.strictEqual(br.messages[0].role, 'user', 'chat starts with a user turn');
 assert.ok(br.system.indexOf('Block A') >= 0);
+var br2 = G.blockRequest(state, [{ role: 'user', content: 'a' }, { role: 'user', content: 'b' }, { role: 'assistant', content: 'c' }, { role: 'user', content: 'd' }], TODAY);
+assert.deepStrictEqual(br2.messages.map(function (m) { return m.role; }), ['user', 'assistant', 'user'], 'roles alternate');
+assert.strictEqual(br2.messages[0].content, 'a\n\nb');
 
 // ---- parse-result validation
 var vp = G.validateParse({ days: [

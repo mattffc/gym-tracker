@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Gym Tracker</title>
   <meta name="theme-color" content="#f6f5f2">
-  <meta name="description" content="Offline training log: 4-week blocks, actual RPE, body metrics, coach dashboard">
+  <meta name="description" content="Training log with an AI coach: plans today inside your block, reads what you did from free text">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=11">
+  <link rel="stylesheet" href="styles.css?v=12">
   <script>
     // Apply the saved theme before first paint (default: light).
     try { var t = (JSON.parse(localStorage.getItem('gymtracker.settings.v1')) || {}).theme || 'light';
@@ -28,14 +28,65 @@
   </header>
 
   <nav class="tabs" role="tablist">
-    <button class="tab on" role="tab" aria-selected="true" data-view="viewTrain">Train</button>
+    <button class="tab on" role="tab" aria-selected="true" data-view="viewCoach">Coach</button>
+    <button class="tab" role="tab" aria-selected="false" data-view="viewBlock">Block</button>
+    <button class="tab" role="tab" aria-selected="false" data-view="viewTrain">Sheet</button>
     <button class="tab" role="tab" aria-selected="false" data-view="viewBody">Body</button>
-    <button class="tab" role="tab" aria-selected="false" data-view="viewStats">Progress</button>
+    <button class="tab" role="tab" aria-selected="false" data-view="viewStats">Stats</button>
     <button class="tab" role="tab" aria-selected="false" data-view="viewData">Data</button>
   </nav>
 
+  <!-- COACH: one tap plans today; one box logs what you actually did -->
+  <main id="viewCoach">
+    <section class="card coachcard">
+      <div class="card-head"><h2>Today</h2><span class="muted" id="planMeta"></span></div>
+      <button id="planBtn" class="primary big">Create today's plan</button>
+      <p class="status" id="planStatus" aria-live="polite" hidden></p>
+      <div class="errbox" id="planErr" role="alert" hidden><p id="planErrText"></p><button id="planErrGo" class="ghost" hidden>Open AI settings</button></div>
+      <ul id="parsedList" class="parsed"></ul>
+      <ol id="planList" class="plan"></ol>
+      <ul id="planPain" class="sigs"></ul>
+      <p class="muted" id="planNote"></p>
+      <p class="muted" id="planEmpty">Tap the button: the coach reads anything new in your log, then plans today inside your current block.</p>
+    </section>
+
+    <section class="card">
+      <h2>What I did</h2>
+      <p class="muted">Type it how you'd text a friend, gym and cardio together, e.g. "bench 3x5 @97.5 rpe 8, leg press 3x15 100, incline walk 25 min 5 km/h 8% HR 145, slept 7h". The next plan reads it into your records.</p>
+      <label class="field" style="margin-top:10px"><span>Date</span><input id="logDate" type="date"></label>
+      <textarea id="logText" rows="6" placeholder="What did you do?"></textarea>
+      <div class="card-head"><p class="muted" id="logSaved"></p><button id="logParse" class="ghost">Read it now</button></div>
+      <ul id="logList" class="sets loglist"></ul>
+    </section>
+  </main>
+
+  <!-- BLOCK: zoom-out chat; the AI writes the current block -->
+  <main id="viewBlock" hidden>
+    <section class="card">
+      <div class="card-head"><h2>Current block</h2><span class="muted" id="blockMeta"></span></div>
+      <div id="blockBox" class="blocktext"></div>
+      <details id="blockHist" hidden><summary class="muted">Previous blocks</summary><ul id="blockHistList" class="sets"></ul></details>
+    </section>
+    <section class="card">
+      <h2>Block coach</h2>
+      <p class="muted">Talk goals, constraints, timelines, how it's going. When you've agreed a plan (or ask it to), the coach writes or updates the block above. The daily coach plans inside it.</p>
+      <div id="chatList" class="chat" aria-live="polite"></div>
+      <p class="status" id="chatStatus" hidden></p>
+      <div class="errbox" id="chatErr" role="alert" hidden><p id="chatErrText"></p></div>
+      <textarea id="chatText" rows="3" placeholder="e.g. I want a 130 kg bench by March, 4 days a week, elbow still a bit sensitive"></textarea>
+      <button id="chatSend" class="primary">Send</button>
+      <div class="btns"><button id="chatClear" class="ghost">Clear chat</button></div>
+    </section>
+    <section class="card">
+      <h2>About me</h2>
+      <p class="muted">Standing notes for both coaches: injuries and sensitivities (with dates), equipment, schedule, preferences. Pain words here make the coach swap or skip the affected movement.</p>
+      <textarea id="aboutText" rows="5" placeholder="e.g. Left elbow sensitivity since 9 Nov 2026: no dips, careful with heavy pressing. Train Mon/Wed/Fri/Sat."></textarea>
+      <p class="muted" id="aboutSaved"></p>
+    </section>
+  </main>
+
   <!-- TRAIN: the block, day by day, with a row per prescribed set -->
-  <main id="viewTrain">
+  <main id="viewTrain" hidden>
     <section class="card">
       <p class="muted" id="blockName"></p>
       <div class="row">
@@ -219,6 +270,19 @@
       <input id="impFile" type="file" accept="application/json,.json" hidden>
       <p class="muted" id="backupNote"></p>
     </section>
+    <section class="card" id="aiCard">
+      <h2>AI coach</h2>
+      <p class="muted">Your Anthropic API key is kept only in this browser on this phone. It is never put in backups or exports. Get one at console.anthropic.com (API keys).</p>
+      <div id="keyHave" hidden>
+        <div class="card-head"><span>Key: <b id="keyMasked"></b></span><button id="keyRemove" class="ghost">Remove key</button></div>
+      </div>
+      <form id="keyNew" autocomplete="off">
+        <label class="field" style="margin-top:10px"><span>API key</span><input id="keyInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-..."></label>
+        <button id="keySave" type="submit" class="primary">Save key</button>
+      </form>
+      <label class="field" style="margin-top:14px"><span>Model</span><input id="modelInput" list="modelList" autocapitalize="off" spellcheck="false"><datalist id="modelList"></datalist></label>
+      <p class="muted" id="aiNote"></p>
+    </section>
     <section class="card">
       <h2>Settings</h2>
       <p class="muted">Training 1RMs are used for suggested weights until you've logged the lift with an RPE.</p>
@@ -239,8 +303,9 @@
     </section>
   </main>
 
-  <script src="calc.js?v=11"></script>
-  <script src="programme.js?v=11"></script>
-  <script src="app.js?v=11"></script>
+  <script src="calc.js?v=12"></script>
+  <script src="coach.js?v=12"></script>
+  <script src="programme.js?v=12"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>
