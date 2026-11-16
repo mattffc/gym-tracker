@@ -48,13 +48,16 @@ var cl = G.clampPlan([
   { exercise: 'Leg press', sets: 3, reps: '12-15', kg: 120, reason: 'x' },
   { exercise: 'Chin-ups', sets: 3, reps: 'MAX', kg: null, reason: 'bw' },
   { exercise: 'Brand new lift', sets: 3, reps: '10', kg: 40, reason: 'new' }
-], hist, TODAY);
+], hist, TODAY, true); // force: cap is off by default (LOAD_CAP_ENABLED = false)
+assert.strictEqual(G.LOAD_CAP_ENABLED, false, 'load cap disabled');
+var off = G.clampPlan([{ exercise: 'Bench Press', sets: 3, reps: '5', kg: 110 }], hist, TODAY)[0];
+assert.ok(off.kg === 110 && !off.clamped, 'cap off: model load passes through');
 assert.ok(cl[0].clamped && cl[0].kg <= 95 * 1.05 && cl[0].kg % 2.5 === 0, 'bench 110 capped');
 assert.strictEqual(cl[1].kg, 97.5); assert.ok(!cl[1].clamped, '97.5 within 5%');
 assert.strictEqual(cl[2].kg, 105); assert.strictEqual(cl[2].clamped.from, 120);
 assert.strictEqual(cl[3].kg, null);
 assert.strictEqual(cl[4].kg, 40, 'no history -> no cap');
-var sq = G.clampPlan([{ exercise: 'Squat', sets: 3, reps: '5', kg: 140 }], hist, TODAY)[0];
+var sq = G.clampPlan([{ exercise: 'Squat', sets: 3, reps: '5', kg: 140 }], hist, TODAY, true)[0];
 assert.ok(sq.clamped && sq.kg < 140, 'squat: no recent sets, e1RM cap still applies');
 assert.strictEqual(G.floorInc(99.7), 97.5); assert.strictEqual(G.floorInc(12.6), 12);
 
@@ -73,7 +76,7 @@ var ctx = G.buildContext(state, TODAY);
 assert.ok(/TODAY: 2026-11-16 \(Monday\)/.test(ctx));
 assert.ok(ctx.indexOf('Block A') >= 0 && ctx.indexOf('Left elbow') >= 0);
 assert.ok(/Bench Press: e1RM \d/.test(ctx), 'e1RM fact present');
-assert.ok(ctx.indexOf('max load allowed today') >= 0);
+assert.ok(ctx.indexOf('max load allowed today') < 0 && ctx.indexOf('Working weights, last 14 days:') >= 0, 'no cap text when cap is off');
 assert.ok(ctx.indexOf('2026-11-12:') >= 0 && ctx.indexOf('My log: "bench 95x5') >= 0);
 assert.ok(ctx.indexOf('2026-10-01:') < 0, 'older than 14 days not raw');
 assert.ok(/wk 2026-09-28/.test(ctx), 'older weeks aggregated');
@@ -180,7 +183,7 @@ module.exports = Promise.resolve()
     assert.strictEqual(c.init.headers['anthropic-beta'], 'server-side-fallback-2026-07-01');
     assert.ok(r.ok);
     var safe = G.clampPlan(G.validatePlan(r.json).lines, hist, TODAY);
-    assert.ok(safe[0].kg < 120 && safe[0].clamped, 'model load clamped end to end');
+    assert.ok(safe[0].kg === 120 && !safe[0].clamped, 'cap off: model load unchanged end to end');
   })
   .then(function () {
     calls.length = 0;

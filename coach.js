@@ -15,6 +15,7 @@
   var PRESCRIBE_CARDIO = false;
   var SCHEMA_VERSION = 3;
   var CAP_PCT = 0.05; // max jump above last week's working weight
+  var LOAD_CAP_ENABLED = false; // Matt 16.11.26: no load cap for now; flip to true to re-enable the guardrail
   var PAIN_RE = /\b(pain|painful|hurts?|hurting|sore|soreness|ache|aching|achy|tweak(?:ed)?|strain(?:ed)?|pull(?:ed)? (?:a |my )?\w+|injur(?:y|ed)|twinge|niggle|sensitiv\w*|inflam\w*|tendon\w*|sharp|overworked|clicking|impinge\w*)\b/i;
 
   function num(x) { var n = parseFloat(x); return isFinite(n) ? n : null; }
@@ -106,7 +107,8 @@
     return { kg: caps[0].kg, why: caps[0].why, top: top };
   }
   // Applies the guardrail to model-suggested lines. Never raises a load; lowers it to the cap.
-  function clampPlan(lines, sets, today) {
+  function clampPlan(lines, sets, today, force) {
+    if (!LOAD_CAP_ENABLED && !force) return (lines || []).map(function (l) { return Object.assign({}, l); });
     return (lines || []).map(function (l) {
       var o = Object.assign({}, l), kg = num(l.kg);
       if (kg == null || kg <= 0) return o;
@@ -202,9 +204,9 @@
     sets.forEach(function (s) { if (s.date >= from && s.date <= today) names[C.normName(s.ex)] = s.ex; });
     var caps = Object.keys(names).sort().map(function (k) {
       var n = names[k], top = recentTop(sets, n, today, 14), cap = loadCap(sets, n, top ? top.reps : 5, today);
-      return '- ' + n + ': top ' + top.kg + '×' + top.reps + (top.rpe != null ? ' @' + top.rpe : '') + ' (' + top.date + ')' + (cap ? '; max load allowed today ' + floorInc(cap.kg) + ' kg' : '');
+      return '- ' + n + ': top ' + top.kg + '×' + top.reps + (top.rpe != null ? ' @' + top.rpe : '') + ' (' + top.date + ')' + (cap && LOAD_CAP_ENABLED ? '; max load allowed today ' + floorInc(cap.kg) + ' kg' : '');
     });
-    if (caps.length) m.push('Working weights, last 14 days (loads above the cap are cut by the app):\n' + caps.join('\n'));
+    if (caps.length) m.push('Working weights, last 14 days' + (LOAD_CAP_ENABLED ? ' (loads above the cap are cut by the app)' : '') + ':\n' + caps.join('\n'));
     var est = cardio.map(function (c) { return { date: c.date, v: vo2Of(c, hr) }; }).filter(function (p) { return p.v; });
     if (est.length) {
       var rec = est.filter(function (p) { return p.date >= C.addDays(today, -27); }).map(function (p) { return p.v; });
@@ -519,7 +521,7 @@
   function maskKey(k) { k = String(k || ''); return k.length > 12 ? k.slice(0, 7) + '…' + k.slice(-4) : k ? '••••' : ''; }
 
   var api = { API_URL: API_URL, DEFAULT_MODEL: DEFAULT_MODEL, MODELS: MODELS, PRESCRIBE_CARDIO: PRESCRIBE_CARDIO, SCHEMA_VERSION: SCHEMA_VERSION,
-    hashText: hashText, migrate: migrate, unparsedLogs: unparsedLogs, recentTop: recentTop, loadCap: loadCap, clampPlan: clampPlan,
+    hashText: hashText, migrate: migrate, unparsedLogs: unparsedLogs, recentTop: recentTop, loadCap: loadCap, clampPlan: clampPlan, LOAD_CAP_ENABLED: LOAD_CAP_ENABLED,
     floorInc: floorInc, detectPain: detectPain, painFlags: painFlags, buildContext: buildContext, planRequest: planRequest,
     parseRequest: parseRequest, blockRequest: blockRequest, validateParse: validateParse, validatePlan: validatePlan,
     validateBlock: validateBlock, planLines: planLines, parseSummary: parseSummary, friendlyError: friendlyError,
