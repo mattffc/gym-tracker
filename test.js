@@ -37,3 +37,4 @@ assert.strictEqual(C.vo2maxEstimate({ type: 'Treadmill run', speed: 10, hr: 80 }
 near(C.cardioSpeed({ km: 5, min: 30 }), 10, 'speed from distance');
 console.log('all cardio checks passed');
 require('./test-coach.js');
+require('./test-sync.js');
