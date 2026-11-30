@@ -1,18 +1,18 @@
-/* Gym Tracker v3: an AI coach on top of the v2 log. Coach tab: one tap parses any new free-text log into
+/* Gym App 2 (fork of Gym Tracker v3, own 'gymapp2.*' storage): an AI coach on top of the v2 log. Coach tab: one tap parses any new free-text log into
    structured records, then plans today inside the current block (loads clamped by code). Block tab: a chat
    that writes the block. The v2 block sheet, check-ins, progress charts and data tools still run underneath. */
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var C = window.GymCalc, G = window.GymCoach, S = window.GymSync;
-  var K = { sets: 'gymtracker.sets.v1', well: 'gymtracker.well.v1', blocks: 'gymtracker.blocks.v1',
-    settings: 'gymtracker.settings.v1', notes: 'gymtracker.daynotes.v1', sel: 'gymtracker.sel.v2', stat: 'gymtracker.stat.v1',
-    cardio: 'gymtracker.cardio.v1', freelog: 'gymtracker.freelog.v1', coach: 'gymtracker.coach.v1', schema: 'gymtracker.schema',
-    premig: 'gymtracker.premigration.v2' };
+  var K = { sets: 'gymapp2.sets.v1', well: 'gymapp2.well.v1', blocks: 'gymapp2.blocks.v1',
+    settings: 'gymapp2.settings.v1', notes: 'gymapp2.daynotes.v1', sel: 'gymapp2.sel.v2', stat: 'gymapp2.stat.v1',
+    cardio: 'gymapp2.cardio.v1', freelog: 'gymapp2.freelog.v1', coach: 'gymapp2.coach.v1', schema: 'gymapp2.schema',
+    premig: 'gymapp2.premigration.v2' };
   // The API key lives in its own slot, never inside settings (settings goes into backups).
-  var KEY_SLOT = 'gymtracker.apikey.v1';
+  var KEY_SLOT = 'gymapp2.apikey.v1';
   // Cloud backup: the GitHub token gets its own slot too (never backed up); SYNC holds the gist id and last status.
-  var TOKEN_SLOT = 'gymtracker.ghtoken.v1', SYNC = 'gymtracker.sync.v1';
+  var TOKEN_SLOT = 'gymapp2.ghtoken.v1', SYNC = 'gymapp2.sync.v1';
   // Stores that go into a backup. A save to one of them schedules a cloud backup (dataChanged is set up in the DATA section).
   var BACKED = [K.sets, K.well, K.blocks, K.notes, K.cardio, K.settings, K.freelog, K.coach];
   var dataChanged = function () {};
@@ -27,18 +27,15 @@
   function getToken() { try { return localStorage.getItem(TOKEN_SLOT) || ''; } catch (e) { return ''; } }
   function storeToken(t) { try { if (t) localStorage.setItem(TOKEN_SLOT, t); else localStorage.removeItem(TOKEN_SLOT); return true; } catch (e) { return false; } }
 
-  // ---------- storage migration (v2 -> v3): add the coach stores, never drop anything ----------
+  // ---------- one-time import offer + storage migration (v2 -> v3) ----------
+  // Gym App 2 shares localStorage with the original Gym Tracker (same origin) but only uses 'gymapp2.*' keys.
+  // The original app's keys are only ever read, by importer.js. The offer is decided before the
+  // migration writes its defaults.
+  var IM = window.GymImport;
+  var importOffer = IM.shouldOffer(localStorage);
   (function migrateStorage() {
-    var raw = { sets: get(K.sets, null), well: get(K.well, null), cardio: get(K.cardio, null), settings: get(K.settings, null),
-      freelog: get(K.freelog, null), coach: get(K.coach, null), schema: get(K.schema, null) };
-    if (raw.schema >= G.SCHEMA_VERSION) return;
-    try { // one-off safety copy of the v2 data before the first migration
-      if (!localStorage.getItem(K.premig) && (raw.sets || raw.settings)) localStorage.setItem(K.premig, JSON.stringify({ at: new Date().toISOString(), sets: raw.sets, well: raw.well, cardio: raw.cardio, settings: raw.settings }));
-    } catch (e) { /* storage full: carry on, the migration itself never deletes */ }
-    var m = G.migrate(raw), v = m.values;
-    if (m.changed.indexOf('sets.id') >= 0) put(K.sets, v.sets);
-    if (v.apiKey && !getKey()) storeKey(v.apiKey);
-    put(K.settings, v.settings); put(K.freelog, v.freelog); put(K.coach, v.coach); put(K.schema, v.schema);
+    var r = IM.migrateStore(localStorage, G);
+    if (!r.ok) alert(r.error);
   })();
   function todayStr() {
     var d = new Date();
@@ -1001,6 +998,7 @@
     return weeks;
   }
   function renderData() {
+    renderImport();
     var bs = $('blockSel'); bs.textContent = '';
     blocks.forEach(function (b) { var o = el('option', null, b.name + ' (' + shortDate(b.start) + ')'); o.value = b.id; bs.appendChild(o); });
     bs.value = activeBlock().id;
@@ -1042,7 +1040,7 @@
   $('theme').addEventListener('change', function () { settings.theme = this.value; put(K.settings, settings); applyTheme(); });
 
   $('expJson').onclick = function () {
-    download('gym-tracker-backup-' + todayStr() + '.json',
+    download('gymapp2-backup-' + todayStr() + '.json',
       JSON.stringify(G.buildBackup({ sets: sets, well: well, blocks: blocks, notes: notes, cardio: cardio, settings: settings, freelog: freelog, coach: coach }), null, 1), 'application/json');
     $('backupNote').textContent = 'Saved ' + sets.length + ' sets, ' + Object.keys(well).length + ' check-ins, ' + cardio.length + ' cardio sessions, ' +
       Object.keys(freelog).length + ' log days, ' + Object.keys(coach.plans).length + ' plans, ' + blocks.length + ' blocks. Your API key is not in the file.';
@@ -1051,20 +1049,20 @@
     var rows = [['date', 'week', 'day', 'exercise', 'kg', 'reps', 'rpe_actual', 'rpe_target', 'reps_target', 'pct_1rm', 'e1rm']].concat(sets.map(function (s) {
       var e = setE1rm(s); return [s.date, s.wk || '', s.day || '', s.ex, s.kg, s.reps, s.rpe || '', s.trpe || '', s.treps || '', s.pct || '', e == null ? '' : C.round1(e)];
     }));
-    download('gym-sets-' + todayStr() + '.csv', csv(rows), 'text/csv');
+    download('gymapp2-sets-' + todayStr() + '.csv', csv(rows), 'text/csv');
   };
   $('expWellCsv').onclick = function () {
     var rows = [['date', 'sleep_h', 'stress_10', 'bodyweight_kg', 'note']].concat(Object.keys(well).sort().map(function (d) {
       var w = well[d]; return [d, w.sleep == null ? '' : w.sleep, w.stress == null ? '' : w.stress, w.bw == null ? '' : w.bw, w.note || ''];
     }));
-    download('gym-checkins-' + todayStr() + '.csv', csv(rows), 'text/csv');
+    download('gymapp2-checkins-' + todayStr() + '.csv', csv(rows), 'text/csv');
   };
   $('expCardioCsv').onclick = function () {
     var rows = [['date', 'type', 'where', 'minutes', 'km', 'avg_kmh', 'incline_pct', 'avg_hr', 'max_hr', 'rpe', 'garmin_vo2max', 'vo2max_est', 'notes']].concat(cardio.map(function (c) {
       var sp = C.cardioSpeed(c), v = vo2Of(c);
       return [c.date, c.type || '', c.where || '', c.min || '', c.km || '', sp ? C.round1(sp) : '', c.incline == null ? '' : c.incline, c.hr || '', c.hrMax || '', c.rpe || '', c.garmin || '', v || '', c.note || ''];
     }));
-    download('gym-cardio-' + todayStr() + '.csv', csv(rows), 'text/csv');
+    download('gymapp2-cardio-' + todayStr() + '.csv', csv(rows), 'text/csv');
   };
   $('impJson').onclick = function () { $('impFile').click(); };
   // Merge a validated backup (S.validateBackup) into this phone. Adds what's missing; never deletes or overwrites.
@@ -1097,9 +1095,48 @@
       var v = S.validateBackup(JSON.parse(txt));
       if (!v.ok) throw new Error(v.error);
       $('backupNote').textContent = mergeBackup(v.data);
-    }).catch(function () { $('backupNote').textContent = 'That file is not a Gym Tracker backup.'; });
+    }).catch(function () { $('backupNote').textContent = 'That file is not a Gym Tracker or Gym App 2 backup.'; });
     input.value = '';
   };
+
+  // ---------- import from the original Gym Tracker (read-only; importer.js does the copying) ----------
+  function runImport(noteId) {
+    var r = IM.importFromOriginal(localStorage, G);
+    if (!r.ok) { $(noteId).textContent = r.error; return; }
+    $(noteId).textContent = 'Copied ' + IM.describe(r.counts) + '. Reloading…';
+    setTimeout(function () { location.reload(); }, 600); // reload so every screen reads the imported copy
+  }
+  function renderImport() {
+    var st = IM.offerState(localStorage);
+    var found = IM.hasOriginal(localStorage) ? IM.counts(localStorage, IM.SOURCE) : null;
+    $('importFound').textContent = found ? 'Found in the original Gym Tracker: ' + IM.describe(found) + '.' +
+      (st.imported ? ' Last imported ' + shortDate(st.imported.slice(0, 10)) + '.' : '')
+      : 'No original Gym Tracker data found in this browser.';
+    $('importBtn').disabled = !found;
+  }
+  $('importBtn').onclick = function () {
+    $('importNote').textContent = '';
+    if (IM.hasData(localStorage, IM.PREFIX)) { $('importAsk').hidden = false; return; }
+    runImport('importNote');
+  };
+  $('importYes').onclick = function () { $('importAsk').hidden = true; runImport('importNote'); };
+  $('importNo').onclick = function () { $('importAsk').hidden = true; $('importNote').textContent = 'Cancelled. Nothing changed.'; };
+  (function firstRunImport() {
+    var st = IM.offerState(localStorage);
+    if (st.justImported) { // the page just reloaded after an import: say what came over, once
+      $('importCard').hidden = false; $('importCardText').textContent = 'Done: copied ' + IM.describe(st.counts || {}) + ' from the original Gym Tracker.';
+      $('importCardYes').hidden = true; $('importCardNo').textContent = 'OK';
+      IM.setOffer(localStorage, { justImported: false });
+    } else if (importOffer) {
+      $('importCard').hidden = false;
+      $('importCardText').textContent = 'The original Gym Tracker on this phone has ' + IM.describe(IM.counts(localStorage, IM.SOURCE)) + '. Copy it into Gym App 2?';
+    }
+    $('importCardYes').onclick = function () { runImport('importCardNote'); };
+    $('importCardNo').onclick = function () {
+      if (!IM.offerState(localStorage).imported) IM.setOffer(localStorage, { dismissed: new Date().toISOString() });
+      $('importCard').hidden = true;
+    };
+  })();
 
   // ---------- cloud backup (private GitHub gist) ----------
   // The token and the API key never go into the payload (S.buildPayload strips them and refuses a payload that contains either).

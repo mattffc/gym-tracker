@@ -28,13 +28,13 @@ assert.strictEqual(c.url, 'https://api.github.com/gists'); assert.strictEqual(c.
 assert.strictEqual(c.init.headers.Authorization, 'Bearer ' + TOKEN);
 assert.strictEqual(c.init.headers.Accept, 'application/vnd.github+json');
 var cb = JSON.parse(c.init.body);
-assert.strictEqual(cb.public, false, 'secret gist'); assert.strictEqual(cb.files['gym-tracker-backup.json'].content, '{"a":1}');
+assert.strictEqual(cb.public, false, 'secret gist'); assert.strictEqual(cb.files['gymapp2-backup.json'].content, '{"a":1}');
 assert.strictEqual(Object.keys(cb.files).length, 1);
 var u = S.gistRequest(TOKEN, 'abc123def4567890abcd', '{"a":2}');
 assert.strictEqual(u.url, 'https://api.github.com/gists/abc123def4567890abcd'); assert.strictEqual(u.init.method, 'PATCH');
 assert.strictEqual(u.init.headers.Authorization, 'Bearer ' + TOKEN); assert.strictEqual(u.init.headers.Accept, 'application/vnd.github+json');
 var ub = JSON.parse(u.init.body);
-assert.strictEqual(ub.public, undefined); assert.strictEqual(ub.files['gym-tracker-backup.json'].content, '{"a":2}');
+assert.strictEqual(ub.public, undefined); assert.strictEqual(ub.files['gymapp2-backup.json'].content, '{"a":2}');
 
 // ---- error mapping
 function res(status, h) { return { status: status, headers: { get: function (k) { return (h || {})[k.toLowerCase()] || null; } } }; }
@@ -159,18 +159,18 @@ schedTests.then(function () {
 }).then(function (r) {
   assert.ok(!r.ok && r.code === 'no_token');
   calls.length = 0;
-  var gist = { id: 'newgist123', updated_at: '2026-11-16T10:05:00Z', files: { 'gym-tracker-backup.json': { content: p.text, truncated: false } } };
+  var gist = { id: 'newgist123', updated_at: '2026-11-16T10:05:00Z', files: { 'gymapp2-backup.json': { content: p.text, truncated: false } } };
   return S.fetchBackup(mockFetch([{ status: 200, body: gist }], calls), TOKEN, 'newgist123');
 }).then(function (r) {
   assert.ok(r.ok); assert.strictEqual(r.data.sets.length, 1); assert.strictEqual(r.exported, '2026-11-16T10:00:00Z'); assert.strictEqual(r.updated, '2026-11-16T10:05:00Z');
   assert.strictEqual(calls[0].init.method, 'GET'); assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer ' + TOKEN);
   calls.length = 0;
-  var big = { id: 'g', files: { 'gym-tracker-backup.json': { content: p.text.slice(0, 20), truncated: true, raw_url: 'https://gist.githubusercontent.com/u/g/raw/x/gym-tracker-backup.json' } } };
+  var big = { id: 'g', files: { 'gymapp2-backup.json': { content: p.text.slice(0, 20), truncated: true, raw_url: 'https://gist.githubusercontent.com/u/g/raw/x/gymapp2-backup.json' } } };
   return S.fetchBackup(mockFetch([{ status: 200, body: big }, { status: 200, body: p.text }], calls), TOKEN, 'g');
 }).then(function (r) {
   assert.ok(r.ok && r.data.sets.length === 1, 'truncated file read from raw_url');
   assert.strictEqual(calls[1].init.headers, undefined, 'token not sent to the raw host');
-  return S.fetchBackup(mockFetch([{ status: 200, body: { id: 'g', files: { 'gym-tracker-backup.json': { content: '{"hello":1}' } } } }], []), null, 'g');
+  return S.fetchBackup(mockFetch([{ status: 200, body: { id: 'g', files: { 'gymapp2-backup.json': { content: '{"hello":1}' } } } }], []), null, 'g');
 }).then(function (r) {
   assert.ok(!r.ok && r.code === 'not_backup', 'invalid content refused before any merge');
   return S.fetchBackup(mockFetch([{ status: 200, body: { id: 'g', files: { 'other.txt': { content: 'x' } } } }], []), null, 'g');
@@ -179,13 +179,13 @@ schedTests.then(function () {
   return S.fetchBackup(mockFetch([{ status: 404, body: { message: 'Not Found' } }], []), null, 'g');
 }).then(function (r) {
   assert.ok(!r.ok && r.code === 'gone');
-  var noAuth = []; return S.fetchBackup(mockFetch([{ status: 200, body: { id: 'g', files: { 'gym-tracker-backup.json': { content: p.text } } } }], noAuth), '', 'g')
+  var noAuth = []; return S.fetchBackup(mockFetch([{ status: 200, body: { id: 'g', files: { 'gymapp2-backup.json': { content: p.text } } } }], noAuth), '', 'g')
     .then(function (r) { assert.ok(r.ok); assert.strictEqual(noAuth[0].init.headers.Authorization, undefined, 'no token: anonymous read'); });
 }).then(function () {
   return S.findBackupGist(mockFetch([{ status: 200, body: [
-    { id: 'old', updated_at: '2026-10-01T00:00:00Z', files: { 'gym-tracker-backup.json': {} } },
+    { id: 'old', updated_at: '2026-10-01T00:00:00Z', files: { 'gymapp2-backup.json': {} } },
     { id: 'other', updated_at: '2026-11-20T00:00:00Z', files: { 'notes.md': {} } },
-    { id: 'new', updated_at: '2026-11-15T00:00:00Z', files: { 'gym-tracker-backup.json': {} } }] }], []), TOKEN);
+    { id: 'new', updated_at: '2026-11-15T00:00:00Z', files: { 'gymapp2-backup.json': {} } }] }], []), TOKEN);
 }).then(function (r) {
   assert.ok(r.ok && r.gistId === 'new', 'newest backup gist');
   return S.findBackupGist(mockFetch([{ status: 200, body: [] }], []), TOKEN);

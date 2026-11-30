@@ -1,10 +1,23 @@
-# Gym Tracker
+# Gym App 2
 
-Last updated: 2026-11-16
+Last updated: 2026-12-01
 
-An offline training log you install from the browser, with an AI coach on top. No app store, no account, no server.
+A separate copy of Gym Tracker with the AI coach (built from the `ai-coach` branch of mattffc/gym-tracker), installed from the browser. No app store, no account, no server.
 
-**Live:** https://mattffc.github.io/gym-tracker/
+**Live:** https://mattffc.github.io/gymapp2/ (the original app stays at https://mattffc.github.io/gym-tracker/, unchanged)
+
+## Gym App 2 vs the original Gym Tracker (2026-12-01)
+
+Both apps are served from `mattffc.github.io`, so the browser gives them **one shared localStorage and one shared Cache Storage**. Gym App 2 is built so it cannot touch the original's data:
+
+- **Own keys.** Every key Gym App 2 uses starts with `gymapp2.` (the original uses `gymtracker.`). Its service worker only creates and deletes caches named `gymapp2-*`, and only serves files under `/gymapp2/`.
+- **Read-only import.** `importer.js` is the only file that names the original's key prefix, and it only reads those keys. All its writes go through a guard that refuses any key outside `gymapp2.*`. `test-import.js` checks this at runtime and by scanning the source for `setItem` / `removeItem`.
+- **Import from the original Gym Tracker.** On first run, if Gym App 2 has no logged data and the original has some, the Coach tab offers **Copy my data**. Any time later: **Data → Import from the original Gym Tracker**. It copies the original's keys into `gymapp2.*` (not its cloud backup state), then runs the v2 → v3 migration on the copy. If Gym App 2 already holds data, it asks first and keeps a safety copy in `gymapp2.preimport.v1`. It must run in the same browser as the original (Chrome on the phone).
+- **Or import a file.** A backup file saved from the original app (**Save backup**) restores through **Data → Backup → Restore** (a merge). Backup files keep `"app": "gym-tracker"`, so files move both ways.
+- **Separate cloud backup.** The gist file is `gymapp2-backup.json`, so Gym App 2 never writes to or restores from the original's gist.
+- **Install.** Open https://mattffc.github.io/gymapp2/ in Chrome → menu → **Add to Home screen** → **Install**. It installs as its own app ("Gym App 2") next to the original.
+
+The rest of this README describes the app as built on the `ai-coach` branch, with the keys renamed.
 
 ## Status (2026-11-16): v3, AI coach + cloud backup (branch `ai-coach`, not deployed yet)
 
@@ -30,7 +43,7 @@ The main screen is now a coach. The structured v2 tracker still runs underneath 
 
 ### API key
 
-Paste it once in **Data → AI coach**. It's stored in this browser only (`localStorage` key `gymtracker.apikey.v1`), shown masked, and removable. It is never in `settings`, backups, reports or exports, and is never logged. Anyone with the phone unlocked and the app open could use it, so give it a monthly spend limit in the Anthropic console.
+Paste it once in **Data → AI coach**. It's stored in this browser only (`localStorage` key `gymapp2.apikey.v1`), shown masked, and removable. It is never in `settings`, backups, reports or exports, and is never logged. Anyone with the phone unlocked and the app open could use it, so give it a monthly spend limit in the Anthropic console.
 
 ## Install on Android
 
@@ -44,7 +57,7 @@ Paste it once in **Data → AI coach**. It's stored in this browser only (`local
 
 **Cloud backup (private GitHub gist).** Paste a GitHub token once in **Data → Cloud backup (GitHub)**. After that:
 
-- The first backup creates a **secret** gist (`public: false`) on your account with one file, `gym-tracker-backup.json`: the same content as **Save backup**. The gist id is stored on the phone.
+- The first backup creates a **secret** gist (`public: false`) on your account with one file, `gymapp2-backup.json`: the same content as **Save backup**. The gist id is stored on the phone.
 - Each later backup updates the same gist. GitHub keeps every revision (open the gist → Revisions), so an older version can always be recovered.
 - It backs up about **30 seconds after the last change**, at most once every **3 minutes**, and straight away when the app goes to the background with a change waiting. Offline, it waits and retries when the connection is back. **Back up now** sends at once. Nothing waits on it.
 - The status shows "Last backed up 2 min ago" or a plain-English error: bad or expired token, token without the gist scope, offline, rate limited, or gist deleted (with a button to create a new one).
@@ -54,7 +67,7 @@ Paste it once in **Data → AI coach**. It's stored in this browser only (`local
 
 **Restore on a new phone (or after clearing Chrome):** install the app, open Data → Cloud backup, paste the token, then tap **Restore from GitHub**. With no gist id on the phone yet, it finds the newest backup gist on your account. Or paste the gist id or link into "New phone? Restore from a gist id or link" (a secret gist can be read by id even without the token). The app shows the backup's date and what it holds; nothing changes until you tap **Restore it**. Restore is a merge: it only adds missing records and never deletes or overwrites anything on the phone. It goes through the same validation as restoring a file. Afterwards, backups continue into that gist.
 
-**What never leaves the phone:** the Anthropic API key (`gymtracker.apikey.v1`) and the GitHub token (`gymtracker.ghtoken.v1`). Neither is put in backups, the gist, exports, reports or logs. The payload is checked before sending and refused if either one appears anywhere in it (e.g. pasted into About me). The only network calls are the AI calls (to Anthropic, with your key) and the backup calls (to GitHub, with your token). Nothing personal is in this repo.
+**What never leaves the phone:** the Anthropic API key (`gymapp2.apikey.v1`) and the GitHub token (`gymapp2.ghtoken.v1`). Neither is put in backups, the gist, exports, reports or logs. The payload is checked before sending and refused if either one appears anywhere in it (e.g. pasted into About me). The only network calls are the AI calls (to Anthropic, with your key) and the backup calls (to GitHub, with your token). Nothing personal is in this repo.
 
 **Manual backup still works:** **Save backup** downloads the same JSON file; **Restore** merges a file in.
 
@@ -62,23 +75,23 @@ Paste it once in **Data → AI coach**. It's stored in this browser only (`local
 
 | Key | Holds |
 |---|---|
-| `gymtracker.sets.v1` | every set: planned (from the Sheet), extra, and parsed from free text (`src: "log"`, `logDate`) |
-| `gymtracker.well.v1` | daily check-ins |
-| `gymtracker.cardio.v1` | cardio sessions (parsed ones have `src: "log"`) |
-| `gymtracker.blocks.v1`, `gymtracker.daynotes.v1`, `gymtracker.sel.v2`, `gymtracker.stat.v1` | v2 programme blocks, Sheet day notes, UI state |
-| `gymtracker.settings.v1` | 1RMs, HR settings, theme, `model` |
-| `gymtracker.freelog.v1` | free-text log per date: `{text, updated, parsedHash, summary}` |
-| `gymtracker.coach.v1` | `{about, block, blockHistory, chat, plans}` |
-| `gymtracker.apikey.v1` | the API key (never exported) |
-| `gymtracker.ghtoken.v1` | the GitHub token for the cloud backup (never exported) |
-| `gymtracker.sync.v1` | cloud backup state: gist id, last backup time, hash and record count of the last backup, last error |
-| `gymtracker.schema` | storage version (3) |
-| `gymtracker.premigration.v2` | one-off copy of the v2 data, taken before the first v3 migration |
+| `gymapp2.sets.v1` | every set: planned (from the Sheet), extra, and parsed from free text (`src: "log"`, `logDate`) |
+| `gymapp2.well.v1` | daily check-ins |
+| `gymapp2.cardio.v1` | cardio sessions (parsed ones have `src: "log"`) |
+| `gymapp2.blocks.v1`, `gymapp2.daynotes.v1`, `gymapp2.sel.v2`, `gymapp2.stat.v1` | v2 programme blocks, Sheet day notes, UI state |
+| `gymapp2.settings.v1` | 1RMs, HR settings, theme, `model` |
+| `gymapp2.freelog.v1` | free-text log per date: `{text, updated, parsedHash, summary}` |
+| `gymapp2.coach.v1` | `{about, block, blockHistory, chat, plans}` |
+| `gymapp2.apikey.v1` | the API key (never exported) |
+| `gymapp2.ghtoken.v1` | the GitHub token for the cloud backup (never exported) |
+| `gymapp2.sync.v1` | cloud backup state: gist id, last backup time, hash and record count of the last backup, last error |
+| `gymapp2.schema` | storage version (3) |
+| `gymapp2.premigration.v2` | one-off copy of the v2 data, taken before the first v3 migration |
 
 The v2 → v3 migration only adds stores and defaults. It never deletes or rewrites existing records (legacy sets with no `id` get one).
 
 ## Development
 
-Plain HTML, CSS and JS with no build step: `python -m http.server 8000`, then open http://localhost:8000. Run `node test.js` for the maths checks, the coach checks (`test-coach.js`: context builder, guardrail, migration, parse/plan/block validation, and the API call against a mocked `fetch`) and the cloud backup checks (`test-sync.js`: no secrets in the payload, POST vs PATCH request shape, debounce/throttle, error mapping, restore validation, against a mocked GitHub). Bump `CACHE` in `sw.js` whenever you change shell files.
+Plain HTML, CSS and JS with no build step: `python -m http.server 8000`, then open http://localhost:8000. Run `node test.js` for the maths checks, the storage isolation and import checks (`test-import.js`), the coach checks (`test-coach.js`: context builder, guardrail, migration, parse/plan/block validation, and the API call against a mocked `fetch`) and the cloud backup checks (`test-sync.js`: no secrets in the payload, POST vs PATCH request shape, debounce/throttle, error mapping, restore validation, against a mocked GitHub). Bump `CACHE` in `sw.js` whenever you change shell files.
 
-Files: `calc.js` (maths), `coach.js` (AI coach logic, no DOM), `sync.js` (gist backup logic, no DOM), `app.js` (UI), `programme.js` (built-in template), `PROGRAMME_FORMAT.md` (import format for the Sheet).
+Files: `importer.js` (Gym App 2 storage guard and the read-only import from the original, no DOM), `calc.js` (maths), `coach.js` (AI coach logic, no DOM), `sync.js` (gist backup logic, no DOM), `app.js` (UI), `programme.js` (built-in template), `PROGRAMME_FORMAT.md` (import format for the Sheet).

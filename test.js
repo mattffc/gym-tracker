@@ -38,3 +38,4 @@ near(C.cardioSpeed({ km: 5, min: 30 }), 10, 'speed from distance');
 console.log('all cardio checks passed');
 require('./test-coach.js');
 require('./test-sync.js');
+require('./test-import.js');

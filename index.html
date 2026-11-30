@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Gym Tracker</title>
+  <title>Gym App 2</title>
   <meta name="theme-color" content="#f6f5f2">
   <meta name="description" content="Training log with an AI coach: plans today inside your block, reads what you did from free text">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=14">
+  <link rel="stylesheet" href="styles.css?v=g1">
   <script>
     // Apply the saved theme before first paint (default: light).
-    try { var t = (JSON.parse(localStorage.getItem('gymtracker.settings.v1')) || {}).theme || 'light';
+    try { var t = (JSON.parse(localStorage.getItem('gymapp2.settings.v1')) || {}).theme || 'light';
       if (t === 'system') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
       document.documentElement.dataset.theme = t; } catch (e) { document.documentElement.dataset.theme = 'light'; }
   </script>
@@ -21,7 +21,7 @@
   <header class="top">
     <img src="icons/icon.svg" alt="" width="36" height="36">
     <div>
-      <h1>Gym Tracker</h1>
+      <h1>Gym App 2</h1>
       <p class="sub" id="today"></p>
     </div>
     <button id="installBtn" class="ghost" hidden>Install</button>
@@ -38,6 +38,13 @@
 
   <!-- COACH: one tap plans today; one box logs what you actually did -->
   <main id="viewCoach">
+    <section class="card" id="importCard" hidden>
+      <h2>Bring over your Gym Tracker data?</h2>
+      <p id="importCardText"></p>
+      <p class="muted">Gym App 2 keeps its own separate copy. The original Gym Tracker app is not changed in any way, and you can keep using it.</p>
+      <div class="btns"><button id="importCardYes" class="primary">Copy my data</button><button id="importCardNo" class="ghost">Not now</button></div>
+      <p class="muted" id="importCardNote" role="status"></p>
+    </section>
     <section class="card coachcard">
       <div class="card-head"><h2>Today</h2><span class="muted" id="planMeta"></span></div>
       <button id="planBtn" class="primary big">Create today's plan</button>
@@ -239,6 +246,17 @@
 
   <!-- DATA: export for Claude, import the next block, backup, settings -->
   <main id="viewData" hidden>
+    <section class="card" id="importDataCard">
+      <h2>Import from the original Gym Tracker</h2>
+      <p class="muted">Copies your sets, check-ins, cardio, blocks and settings from the original Gym Tracker on this phone into Gym App 2. The original app is only read, never changed. Use the same browser you use for the original app (Chrome on your phone). Or restore a backup file from the original app with <b>Restore</b> under Backup below.</p>
+      <p class="muted" id="importFound"></p>
+      <div class="btns"><button id="importBtn" class="ghost">Import data from the original Gym Tracker</button></div>
+      <div class="errbox" id="importAsk" hidden>
+        <p>Gym App 2 already has data. Importing replaces it with a fresh copy from the original Gym Tracker. A safety copy of what's in Gym App 2 now is kept on this phone. The original app is not changed.</p>
+        <div class="btns"><button id="importYes" class="primary">Replace with the import</button><button id="importNo" class="ghost">Cancel</button></div>
+      </div>
+      <p class="muted" id="importNote" role="status"></p>
+    </section>
     <section class="card">
       <h2>End of block: send to Claude</h2>
       <p class="muted">Exports this block's plan, every set you logged (with target vs actual RPE), your check-ins and the weekly coach metrics in one file. Give it to Claude and ask for the next 4 weeks.</p>
@@ -329,10 +347,11 @@
     </section>
   </main>
 
-  <script src="calc.js?v=14"></script>
-  <script src="coach.js?v=14"></script>
-  <script src="sync.js?v=14"></script>
-  <script src="programme.js?v=14"></script>
-  <script src="app.js?v=14"></script>
+  <script src="calc.js?v=g1"></script>
+  <script src="coach.js?v=g1"></script>
+  <script src="sync.js?v=g1"></script>
+  <script src="importer.js?v=g1"></script>
+  <script src="programme.js?v=g1"></script>
+  <script src="app.js?v=g1"></script>
 </body>
 </html>

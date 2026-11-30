@@ -4,7 +4,7 @@
 (function (root) {
   'use strict';
   var API = 'https://api.github.com';
-  var FILE = 'gym-tracker-backup.json';
+  var FILE = 'gymapp2-backup.json';
   var DEBOUNCE_MS = 30 * 1000;       // back up 30 s after the last change
   var MIN_GAP_MS = 3 * 60 * 1000;    // and at most once every 3 minutes
   var SECRET_FIELDS = ['apiKey', 'githubToken', 'ghToken', 'token'];
@@ -52,7 +52,7 @@
     var files = {}; files[FILE] = { content: text };
     if (gistId) return { url: API + '/gists/' + encodeURIComponent(gistId), init: { method: 'PATCH', headers: headers(token, true), body: JSON.stringify({ files: files }) } };
     return { url: API + '/gists', init: { method: 'POST', headers: headers(token, true),
-      body: JSON.stringify({ description: 'Gym Tracker backup (private, written by the app)', public: false, files: files }) } };
+      body: JSON.stringify({ description: 'Gym App 2 backup (private, written by the app)', public: false, files: files }) } };
   }
 
   function hdr(res, name) { try { return res && res.headers && res.headers.get ? res.headers.get(name) : null; } catch (e) { return null; } }

@@ -1,7 +1,8 @@
 {
-  "name": "Gym Tracker",
-  "short_name": "Gym",
-  "description": "Offline gym log with estimated 1RM",
+  "name": "Gym App 2",
+  "short_name": "Gym App 2",
+  "id": "./",
+  "description": "Gym App 2: training log with an AI coach (separate from the original Gym Tracker)",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
