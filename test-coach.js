@@ -150,6 +150,45 @@ assert.ok(/API key/.test(G.friendlyError(401)));
 assert.ok(/Rate limited/.test(G.friendlyError(429)));
 assert.ok(/overloaded/.test(G.friendlyError(529)));
 assert.ok(/offline/.test(G.friendlyError(0, null, true)));
+// ---- Sheet day notes (original app's per-day notes box) + older exercise history reach the coach
+// Real shape: 'blockId|weekIndex|dayIndex' (0-based) -> {text, updated}. Block 1 starts Mon 9 Nov.
+var blk = { id: 'b1', name: 'Block 1', start: '2026-11-09', weeks: [
+  { days: [{ day: 'Day 1', ex: [] }, { day: 'Day 2', ex: [] }] }, { days: [{ day: 'Day 1', ex: [] }, { day: 'Day 2', ex: [] }] }] };
+var dnotes = {
+  'b1|0|0': { text: 'elbow overworked at start of bench. bench mach, 50kg 20 reps; leg press 100x15', updated: '2026-11-09' },
+  'b1|0|1': { text: 'pulldown 45x18', updated: '2026-11-25' },         // saved outside its week: labelled by week
+  'b1|1|0': { text: 'chest press 59x22', updated: '2026-11-16' },
+  'b9|0|0': { text: 'orphan note', updated: '2026-11-01' },            // block not found
+  'b1|1|1': { text: '   ', updated: '2026-11-17' },                  // empty: skipped
+  'old|1|Day 1': 'plain string note'                                    // older shape tolerated
+};
+var dl = G.dayNotesList(dnotes, [blk]);
+assert.strictEqual(dl.length, 5, 'non-empty notes listed');
+var n00 = dl.filter(function (n) { return /bench mach/.test(n.text); })[0];
+assert.strictEqual(n00.date, '2026-11-09'); assert.ok(/^2026-11-09 \(Block 1, week 1, Day 1\)/.test(n00.label), n00.label);
+var n01 = dl.filter(function (n) { return /pulldown/.test(n.text); })[0];
+assert.ok(/week of 2026-11-09, Day 2/.test(n01.label) && /saved 2026-11-25/.test(n01.label), n01.label);
+assert.strictEqual(dl[0].text, 'chest press 59x22', 'newest first');
+var nstate = { sets: hist, notes: dnotes, blocks: [blk], coach: {}, settings: {} };
+var nctx = G.buildContext(nstate, TODAY);
+assert.ok(/## TRAINING NOTES/.test(nctx), 'day notes section present');
+assert.ok(nctx.indexOf('bench mach, 50kg 20 reps') >= 0, 'the free-text bench note reaches the coach');
+assert.ok(nctx.indexOf('chest press 59x22') >= 0 && nctx.indexOf('plain string note') >= 0);
+assert.ok(G.buildContext({ sets: hist, notes: dnotes, legacyBlock: blk }, TODAY).indexOf('2026-11-09 (Block 1, week 1, Day 1)') >= 0, 'falls back to legacyBlock for dates');
+// notes older than ~6 weeks are left out
+var far = G.buildContext({ sets: [], notes: { 'b1|0|0': { text: 'ancient', updated: '2026-11-09' } }, blocks: [blk] }, '2027-02-01');
+assert.ok(far.indexOf('ancient') < 0, 'old notes clipped');
+// the plan prompt tells the model to treat notes as real training; pain in a day note is flagged
+var npr = G.planRequest(nstate, TODAY);
+assert.ok(/TRAINING NOTES and "My log" lines are my own shorthand/.test(npr.system));
+assert.ok(G.painFlags(nstate, TODAY).some(function (p) { return p.src === 'day note'; }), 'pain in a day note flagged');
+// a bench press logged more than 14 days ago is still visible, with date, weight, reps, RPE
+var oldBench = [{ date: '2026-10-20', ex: 'Bench Press', kg: 92.5, reps: 5, rpe: 8 }, { date: '2026-10-20', ex: 'Bench Press', kg: 92.5, reps: 4, rpe: 9 },
+  { date: '2026-10-13', ex: 'Bench Press', kg: 90, reps: 5 }, { date: '2026-11-14', ex: 'Squat', kg: 120, reps: 5 }];
+var bctx = G.buildContext({ sets: oldBench, coach: {}, settings: {} }, TODAY);
+assert.ok(/## EXERCISE HISTORY BEFORE THAT/.test(bctx));
+assert.ok(bctx.indexOf('- Bench Press: 2026-10-20 92.5×5,4 @8-9 | 2026-10-13 90×5') >= 0, bctx);
+assert.ok(nctx.length < 8000, 'still compact: ' + nctx.length);
 console.log('all coach unit checks passed');
 
 // ---- mocked fetch: request shape, headers, success, errors, fallback retry, offline

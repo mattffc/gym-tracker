@@ -72,7 +72,7 @@
   var freelog = get(K.freelog, {}); // date -> {text, updated, parsedHash, summary, parsedAt}
   var coach = Object.assign({ about: '', block: null, blockHistory: [], chat: [], plans: {} }, get(K.coach, {}));
   function saveCoach() { return put(K.coach, coach); }
-  function coachState() { return { sets: sets, well: well, cardio: cardio, freelog: freelog, coach: coach, settings: settings, legacyBlock: activeBlock() }; }
+  function coachState() { return { sets: sets, well: well, cardio: cardio, freelog: freelog, coach: coach, settings: settings, legacyBlock: activeBlock(), notes: notes, blocks: blocks }; }
 
   function saveSets() { return put(K.sets, sets); }
   function setKey(b, wi, di, ei, si) { return b.id + '|' + wi + '|' + di + '|' + ei + '|' + si; }

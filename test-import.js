@@ -84,6 +84,23 @@ assert.ok(IM.importFromOriginal(s3, G).ok);
 assert.strictEqual(s3.getItem('gymapp2.apikey.v1'), 'sk-ant-orig');
 assert.strictEqual(s3.getItem('gymtracker.apikey.v1'), 'sk-ant-orig');
 
+// ---- a key left inside the original's settings object is moved to gymapp2.apikey.v1 and stripped from settings
+var s3b = store(Object.assign({}, V2, { 'gymtracker.settings.v1': JSON.stringify({ oneRM: { squat: 150 }, apiKey: 'sk-ant-insettings' }) }), true);
+var origSettings = s3b.getItem('gymtracker.settings.v1');
+assert.ok(IM.importFromOriginal(s3b, G).ok);
+assert.strictEqual(s3b.getItem('gymapp2.apikey.v1'), 'sk-ant-insettings', 'key from old settings carried over');
+assert.ok(!('apiKey' in JSON.parse(s3b.getItem('gymapp2.settings.v1'))), 'key removed from the copied settings');
+assert.strictEqual(s3b.getItem('gymtracker.settings.v1'), origSettings, 'original settings untouched');
+// ...but never overrides a key Gym App 2 already has
+var s3c = store(Object.assign({}, V2, { 'gymtracker.settings.v1': JSON.stringify({ apiKey: 'sk-ant-old' }), 'gymapp2.apikey.v1': 'sk-ant-mine' }), true);
+assert.ok(IM.importFromOriginal(s3c, G).ok);
+assert.strictEqual(s3c.getItem('gymapp2.apikey.v1'), 'sk-ant-mine');
+// ---- the original's day notes are copied verbatim (the coach reads them from gymapp2.daynotes.v1)
+var realNotes = JSON.stringify({ 'b1|0|0': { text: 'bench mach, 50kg 20 reps', updated: '2026-11-16' } });
+var s3d = store(Object.assign({}, V2, { 'gymtracker.daynotes.v1': realNotes }), true);
+assert.ok(IM.importFromOriginal(s3d, G).ok);
+assert.strictEqual(s3d.getItem('gymapp2.daynotes.v1'), realNotes);
+
 // ---- nothing to import
 var s4 = store({}, true);
 assert.strictEqual(IM.shouldOffer(s4), false);

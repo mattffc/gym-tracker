@@ -168,8 +168,48 @@
     return 'Imported programme "' + lb.name + '", week ' + (wi + 1) + ' of ' + lb.weeks.length + (w.phase ? ' (' + w.phase + ')' : '') + ':\n' + days.join('\n');
   }
 
-  // The context sent to both coaches. state: {sets, well, cardio, freelog, coach, settings, legacyBlock}.
-  // Compact plain text: current block, about-me, computed metrics, last 14 days raw, weekly aggregates before.
+  // Sheet day notes (the per-day notes box on the Sheet / original Gym Tracker): {'blockId|week|day': {text, updated}}
+  // with week and day as 0-based indexes into the block. Days are "Day 1".."Day 5", not weekdays, so the exact date
+  // is the day the note was saved when that falls inside the block week, else the block week is given.
+  // Returns [{date, sort, label, text}] newest first. Older keys/shapes (plain string, day label) are tolerated.
+  function dayNotesList(notes, blocks) {
+    var byId = {}; (blocks || []).forEach(function (b) { if (b && b.id != null) byId[b.id] = b; });
+    var out = [];
+    Object.keys(notes || {}).forEach(function (k) {
+      var n = notes[k], text = typeof n === 'string' ? n : n && n.text, upd = n && typeof n === 'object' && isDate(n.updated) ? n.updated : null;
+      if (!String(text || '').trim()) return;
+      var p = k.split('|'), b = byId[p[0]], wi = parseInt(p[1], 10), di = parseInt(p[2], 10), wk = null, dayName = p[2] || '';
+      if (b && isDate(b.start) && wi >= 0) {
+        wk = C.addDays(b.start, wi * 7);
+        var w = (b.weeks || [])[wi], d = w && isFinite(di) ? (w.days || [])[di] : null;
+        if (d && d.day) dayName = d.day; else if (isFinite(di) && String(di) === p[2]) dayName = 'Day ' + (di + 1);
+      }
+      var date = null, label;
+      if (wk && upd && upd >= wk && upd <= C.addDays(wk, 6)) date = upd;
+      if (date) label = date + ' (' + (b.name ? clip(b.name, 40) + ', ' : '') + 'week ' + (wi + 1) + ', ' + dayName + ')';
+      else if (wk) label = 'week of ' + wk + ', ' + dayName + ' (' + (b.name ? clip(b.name, 40) + ', ' : '') + 'week ' + (wi + 1) + (upd ? '; note saved ' + upd : '') + ')';
+      else label = (upd ? 'saved ' + upd + ', ' : '') + 'block ' + p[0] + ', week ' + (isFinite(wi) ? wi + 1 : p[1]) + ', ' + dayName;
+      out.push({ date: date || wk || upd || null, sort: (date || (wk ? C.addDays(wk, isFinite(di) ? Math.min(di, 6) : 0) : upd) || '0000') + '|' + k, label: label, text: String(text) });
+    });
+    return out.sort(function (a, b) { return a.sort < b.sort ? 1 : a.sort > b.sort ? -1 : 0; });
+  }
+  // One line per exercise trained between `fromDate` and `beforeDate` (exclusive): its last 3 sessions, newest first.
+  function exerciseHistory(sets, fromDate, beforeDate) {
+    var ex = {};
+    (sets || []).forEach(function (s) {
+      if (!s || !s.ex || !isDate(s.date) || s.date < fromDate || s.date >= beforeDate || num(s.kg) == null || !(num(s.reps) > 0)) return;
+      var k = C.normName(s.ex), e = ex[k] || (ex[k] = { name: s.ex, days: {} });
+      (e.days[s.date] || (e.days[s.date] = [])).push(s);
+    });
+    return Object.keys(ex).map(function (k) {
+      var e = ex[k], ds = Object.keys(e.days).sort().reverse();
+      return { last: ds[0], text: '- ' + e.name + ': ' + ds.slice(0, 3).map(function (d) { return d + ' ' + setsLine(e.days[d]); }).join(' | ') + (ds.length > 3 ? ' (+' + (ds.length - 3) + ' earlier sessions)' : '') };
+    }).sort(function (a, b) { return a.last < b.last ? 1 : a.last > b.last ? -1 : 0; }).slice(0, 40).map(function (x) { return x.text; });
+  }
+
+  // The context sent to both coaches. state: {sets, well, cardio, freelog, coach, settings, legacyBlock, notes, blocks}.
+  // Compact plain text: current block, about-me, computed metrics, last 14 days raw, Sheet day notes (6 weeks),
+  // per-exercise history for the 8 weeks before that, weekly aggregates before.
   function buildContext(state, today, opts) {
     opts = opts || {};
     var sets = state.sets || [], well = state.well || {}, cardio = state.cardio || [], fl = state.freelog || {};
@@ -245,6 +285,19 @@
     });
     out.push('\n## LAST 14 DAYS (newest first)\n' + (raw.length ? raw.join('\n') : '(nothing logged)'));
 
+    // Sheet day notes (free text I wrote per session in the original app): last 6 weeks, newest first, ~3k chars.
+    var nFrom = C.addDays(today, -41), used = 0, nl = [];
+    dayNotesList(state.notes, state.blocks || (state.legacyBlock ? [state.legacyBlock] : [])).forEach(function (n) {
+      if (n.date && (n.date < C.addDays(nFrom, -6) || n.date > today)) return;
+      if (used > 3000 || nl.length >= 30) return;
+      var line = '- ' + n.label + ': "' + clip(n.text, 400) + '"'; used += line.length; nl.push(line);
+    });
+    if (nl.length) out.push('\n## TRAINING NOTES (my per-session notes from the Sheet; this is training I actually did, often not in the sets above. Newest first, last 6 weeks)\n' + nl.join('\n'));
+
+    // Per-exercise history before the last 14 days (8 weeks), so lifts not trained lately are still visible.
+    var eh = exerciseHistory(sets, C.addDays(from, -56), from);
+    if (eh.length) out.push('\n## EXERCISE HISTORY BEFORE THAT (8 weeks; last 3 sessions each, newest first)\n' + eh.join('\n'));
+
     // Weekly aggregates before that (up to 8 weeks)
     var older = weeks.filter(function (w) { return C.addDays(w.week, 6) < from; }).slice(-8).reverse().map(function (w) {
       var b = ['wk ' + w.week + ': ' + w.total.sets + ' sets, ' + Math.round(w.total.tonnage) + ' kg'];
@@ -266,6 +319,7 @@
     Object.keys(fl).forEach(function (d) { if (d >= from && d <= today && fl[d]) t.push({ src: 'log', date: d, text: fl[d].text }); });
     Object.keys(well).forEach(function (d) { if (d >= from && d <= today && well[d] && well[d].note) t.push({ src: 'check-in', date: d, text: well[d].note }); });
     (state.cardio || []).forEach(function (c) { if (c.date >= from && c.date <= today && c.note) t.push({ src: 'cardio note', date: c.date, text: c.note }); });
+    dayNotesList(state.notes, state.blocks || (state.legacyBlock ? [state.legacyBlock] : [])).forEach(function (n) { if (n.date && n.date >= C.addDays(from, -6) && n.date <= today) t.push({ src: 'day note', date: n.date, text: n.text }); });
     return detectPain(t);
   }
 
@@ -308,7 +362,8 @@
 
   var COACH_STYLE = 'You are an experienced strength coach for one athlete (me). Be concrete and brief. ' +
     'Use the exact names "Squat", "Bench Press", "Deadlift" for the competition lifts; variants start with the lift name, e.g. "Bench Press (paused)". ' +
-    'Reuse the exercise names already in my history where they match. All numbers under METRICS are computed by the app: use them, never redo the maths yourself.';
+    'Reuse the exercise names already in my history where they match. All numbers under METRICS are computed by the app: use them, never redo the maths yourself. ' +
+    'TRAINING NOTES and "My log" lines are my own shorthand for sessions I actually did (e.g. "bench mach, 50kg 20 reps" = chest press machine 50 kg × 20): count them as real training history alongside the logged sets.';
 
   function base(model, system, messages, schema, maxTokens, effort) {
     return { model: model || DEFAULT_MODEL, max_tokens: maxTokens || 8000, system: system, messages: messages,
@@ -521,7 +576,7 @@
   function maskKey(k) { k = String(k || ''); return k.length > 12 ? k.slice(0, 7) + '…' + k.slice(-4) : k ? '••••' : ''; }
 
   var api = { API_URL: API_URL, DEFAULT_MODEL: DEFAULT_MODEL, MODELS: MODELS, PRESCRIBE_CARDIO: PRESCRIBE_CARDIO, SCHEMA_VERSION: SCHEMA_VERSION,
-    hashText: hashText, migrate: migrate, unparsedLogs: unparsedLogs, recentTop: recentTop, loadCap: loadCap, clampPlan: clampPlan, LOAD_CAP_ENABLED: LOAD_CAP_ENABLED,
+    hashText: hashText, migrate: migrate, dayNotesList: dayNotesList, exerciseHistory: exerciseHistory, unparsedLogs: unparsedLogs, recentTop: recentTop, loadCap: loadCap, clampPlan: clampPlan, LOAD_CAP_ENABLED: LOAD_CAP_ENABLED,
     floorInc: floorInc, detectPain: detectPain, painFlags: painFlags, buildContext: buildContext, planRequest: planRequest,
     parseRequest: parseRequest, blockRequest: blockRequest, validateParse: validateParse, validatePlan: validatePlan,
     validateBlock: validateBlock, planLines: planLines, parseSummary: parseSummary, friendlyError: friendlyError,
