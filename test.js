@@ -39,3 +39,4 @@ console.log('all cardio checks passed');
 require('./test-coach.js');
 require('./test-sync.js');
 require('./test-import.js');
+require('./test-week.js');

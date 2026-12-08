@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=g1">
+  <link rel="stylesheet" href="styles.css?v=g2">
   <script>
     // Apply the saved theme before first paint (default: light).
     try { var t = (JSON.parse(localStorage.getItem('gymapp2.settings.v1')) || {}).theme || 'light';
@@ -29,6 +29,7 @@
 
   <nav class="tabs" role="tablist">
     <button class="tab on" role="tab" aria-selected="true" data-view="viewCoach">Coach</button>
+    <button class="tab" role="tab" aria-selected="false" data-view="viewWeek">Week</button>
     <button class="tab" role="tab" aria-selected="false" data-view="viewBlock">Block</button>
     <button class="tab" role="tab" aria-selected="false" data-view="viewTrain">Sheet</button>
     <button class="tab" role="tab" aria-selected="false" data-view="viewBody">Body</button>
@@ -64,6 +65,50 @@
       <textarea id="logText" rows="6" placeholder="What did you do?"></textarea>
       <div class="card-head"><p class="muted" id="logSaved"></p><button id="logParse" class="ghost">Read it now</button></div>
       <ul id="logList" class="sets loglist"></ul>
+    </section>
+  </main>
+
+  <!-- WEEK: the whole week planned, done vs missed, sets per muscle, current maxes, goals -->
+  <main id="viewWeek" hidden>
+    <section class="card">
+      <div class="card-head"><h2>Current 1RM (best guess)</h2><span class="muted" id="estTotal"></span></div>
+      <div class="kpis" id="estKpis"></div>
+      <p class="muted" id="estNote"></p>
+    </section>
+    <section class="card coachcard">
+      <div class="card-head">
+        <button id="wkPrev" class="ghost small" aria-label="Previous week">◀</button>
+        <h2 id="wkTitle" class="wktitle"></h2>
+        <button id="wkNext" class="ghost small" aria-label="Next week">▶</button>
+      </div>
+      <div class="wkstrip" id="wkStrip"></div>
+      <label class="field" id="wkAskWrap" style="margin-top:12px"><span>Anything to tell the coach? (optional)</span><input id="wkAsk" placeholder="e.g. gym closes early Friday, keep Sat short"></label>
+      <button id="wkPlanBtn" class="primary big">Plan my week</button>
+      <p class="status" id="wkStatus" aria-live="polite" hidden></p>
+      <div class="errbox" id="wkErr" role="alert" hidden><p id="wkErrText"></p></div>
+      <p class="muted" id="wkNote"></p>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>Sets per muscle</h2>
+        <div class="seg" role="group" aria-label="What to count"><button id="mmDone" class="on">Done</button><button id="mmAll">+ planned</button></div>
+      </div>
+      <div id="muscleMap" class="musclemap"></div>
+      <div class="mlegend"><span><i class="mk none"></i>none</span><span><i class="mk low"></i>below range</span><span><i class="mk ok"></i>in range</span><span><i class="mk high"></i>above</span></div>
+      <ul id="muscleList" class="mlist"></ul>
+      <div id="mmUnmapped"></div>
+    </section>
+    <div id="weekDays"></div>
+    <section class="card">
+      <h2>Progress to goals</h2>
+      <div id="goalList"></div>
+      <details id="goalAdd"><summary class="muted">Add a goal</summary>
+        <div class="row" style="margin-top:10px">
+          <label class="field"><span>Lift</span><select id="gLift"><option value="bench">Bench</option><option value="squat">Squat</option><option value="deadlift">Deadlift</option></select></label>
+          <label class="field"><span>1RM kg</span><input id="gKg" type="number" inputmode="decimal" step="2.5"></label>
+          <label class="field"><span>By (opt.)</span><input id="gBy" type="date"></label>
+        </div>
+        <button id="gSave" class="primary">Save goal</button>
+      </details>
     </section>
   </main>
 
@@ -209,6 +254,13 @@
       <div class="kpis" id="kpis"></div>
       <p class="muted" id="kpiNote"></p>
     </section>
+    <section class="card" id="pbCard">
+      <div class="card-head"><h2>Personal bests</h2>
+        <select id="pbSort" class="mini" aria-label="Sort"><option value="muscle">By muscle</option><option value="recent">Newest PB first</option></select>
+      </div>
+      <p class="muted">Best set = the one with the highest estimated 1RM (RPE-adjusted where you logged RPE). Tap 📈 for the trend.</p>
+      <div id="pbList"></div>
+    </section>
     <section class="card" id="sigCard" hidden>
       <h2>Coach notes</h2>
       <ul id="sigList" class="sigs"></ul>
@@ -335,6 +387,8 @@
         <label class="field"><span>Bench 1RM</span><input id="s1rmBench" type="number" inputmode="decimal" step="2.5"></label>
         <label class="field"><span>Deadlift 1RM</span><input id="s1rmDead" type="number" inputmode="decimal" step="2.5"></label>
       </div>
+      <p class="muted">Training days: the week planner plans these days (it can still move work around).</p>
+      <div class="days" id="trainDays"></div>
       <p class="muted">Heart rate, for the VO2max estimate. Measure resting HR on waking; leave max HR blank to estimate it from age.</p>
       <div class="row">
         <label class="field"><span>Age</span><input id="sAge" type="number" inputmode="numeric" step="1" min="14" max="90"></label>
@@ -347,11 +401,20 @@
     </section>
   </main>
 
-  <script src="calc.js?v=g1"></script>
-  <script src="coach.js?v=g1"></script>
-  <script src="sync.js?v=g1"></script>
-  <script src="importer.js?v=g1"></script>
-  <script src="programme.js?v=g1"></script>
-  <script src="app.js?v=g1"></script>
+  <dialog id="chartDlg" class="dlg">
+    <div class="card-head"><h2 id="dlgTitle"></h2><button id="dlgClose" class="ghost small" aria-label="Close">✕</button></div>
+    <div class="seg" role="group" aria-label="Range"><button data-r="90">3 mo</button><button data-r="365">1 yr</button><button data-r="0" class="on">All</button></div>
+    <div id="dlgChart" class="chart"></div>
+    <p class="muted" id="dlgNote"></p>
+    <ul id="dlgList" class="sets"></ul>
+  </dialog>
+
+  <script src="calc.js?v=g2"></script>
+  <script src="week.js?v=g2"></script>
+  <script src="coach.js?v=g2"></script>
+  <script src="sync.js?v=g2"></script>
+  <script src="importer.js?v=g2"></script>
+  <script src="programme.js?v=g2"></script>
+  <script src="app.js?v=g2"></script>
 </body>
 </html>

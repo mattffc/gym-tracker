@@ -4,6 +4,7 @@
 (function (root) {
   'use strict';
   var C = (typeof module !== 'undefined' && module.exports) ? require('./calc.js') : root.GymCalc;
+  var W = (typeof module !== 'undefined' && module.exports) ? require('./week.js') : root.GymWeek;
 
   var API_URL = 'https://api.anthropic.com/v1/messages';
   var DEFAULT_MODEL = 'claude-sonnet-5-5';
@@ -16,7 +17,11 @@
   var SCHEMA_VERSION = 3;
   var CAP_PCT = 0.05; // max jump above last week's working weight
   var LOAD_CAP_ENABLED = false; // Matt 16.11.26: no load cap for now; flip to true to re-enable the guardrail
-  var PAIN_RE = /\b(pain|painful|hurts?|hurting|sore|soreness|ache|aching|achy|tweak(?:ed)?|strain(?:ed)?|pull(?:ed)? (?:a |my )?\w+|injur(?:y|ed)|twinge|niggle|sensitiv\w*|inflam\w*|tendon\w*|sharp|overworked|clicking|impinge\w*)\b/i;
+  // Muscle soreness ("great soreness", "quads sore") is a GOOD sign, not pain (Matt 04.12.26): plain sore/ache words
+  // only count as pain next to a joint, tendon or the back (JOINT_SORE_RE).
+  var PAIN_RE = /\b(pain|painful|hurts?|hurting|tweak(?:ed)?|strain(?:ed)?|pull(?:ed)? (?:a |my )?\w+|injur(?:y|ed)|twinge|niggle|sensitiv\w*|inflam\w*|tendon\w*|sharp|overworked|clicking|impinge\w*)\b/i;
+  var JOINT = '(?:elbow|knee|shoulder|wrist|lower back|back|hip|neck|ankle|achilles|tendon|joint|forearm|groin|rib)s?';
+  var JOINT_SORE_RE = new RegExp('\\b' + JOINT + '\\b[^.,;!?]{0,25}\\b(?:sore|soreness|ache|aching|achy)\\b|\\b(?:sore|aching|achy)\\b[^.,;!?]{0,15}\\b' + JOINT + '\\b', 'i');
 
   function num(x) { var n = parseFloat(x); return isFinite(n) ? n : null; }
   function r1(x) { return Math.round(x * 10) / 10; }
@@ -124,7 +129,7 @@
 
   // Pain / injury mentions in free text. texts: [{src, date, text}] -> [{src, date, text}] that match.
   function detectPain(texts) {
-    return (texts || []).filter(function (t) { return t && t.text && PAIN_RE.test(t.text); })
+    return (texts || []).filter(function (t) { return t && t.text && (PAIN_RE.test(t.text) || JOINT_SORE_RE.test(t.text)); })
       .map(function (t) { return { src: t.src, date: t.date || '', text: clip(t.text, 200) }; });
   }
 
@@ -257,6 +262,9 @@
     var bwDays = Object.keys(well).sort().filter(function (d) { return well[d].bw != null; });
     if (bwDays.length) m.push('- Bodyweight ' + well[bwDays[bwDays.length - 1]].bw + ' kg (' + bwDays[bwDays.length - 1] + ')');
     C.signals(weeks, sets, today).forEach(function (s) { m.push('- ' + s.text); });
+    var est1 = W.estimates(sets, today, st.oneRM), eb = [];
+    ['squat', 'bench', 'deadlift'].forEach(function (c) { var e = est1[c]; if (e) eb.push(C.MAIN[c] + ' ' + e.kg + ' kg (' + e.note + ')'); });
+    if (eb.length) m.push('- Current 1RM best guess: ' + eb.join('; '));
     out.push(m.join('\n'));
 
     // Last 14 days raw, newest first
@@ -294,6 +302,9 @@
     });
     if (nl.length) out.push('\n## TRAINING NOTES (my per-session notes from the Sheet; this is training I actually did, often not in the sets above. Newest first, last 6 weeks)\n' + nl.join('\n'));
 
+    var fs = feelSection(state, today);
+    if (fs) out.push(fs);
+
     // Per-exercise history before the last 14 days (8 weeks), so lifts not trained lately are still visible.
     var eh = exerciseHistory(sets, C.addDays(from, -56), from);
     if (eh.length) out.push('\n## EXERCISE HISTORY BEFORE THAT (8 weeks; last 3 sessions each, newest first)\n' + eh.join('\n'));
@@ -310,6 +321,29 @@
     if (oc.length) older.push('cardio before that (8 wk): ' + oc.length + ' sessions, ' + Math.round(oc.reduce(function (a, c) { return a + (num(c.min) || 0); }, 0)) + ' min');
     if (older.length) out.push('\n## WEEKLY AGGREGATES BEFORE THAT\n' + older.join('\n'));
     return out.join('\n');
+  }
+
+  // How exercises felt over the last 6 weeks: per-exercise good/flat tags from parsed logs, plus my raw words from
+  // logs, Sheet notes and check-ins that mention a pump, soreness or not feeling it. null when there is nothing.
+  function feelSection(state, today) {
+    var from = C.addDays(today, -41), ex = {}, lines = [];
+    (state.sets || []).forEach(function (s) {
+      if (!s.feel || s.date < from || s.date > today) return;
+      var k = C.normName(s.ex), x = ex[k] || (ex[k] = { name: s.ex, good: {}, flat: {}, note: null });
+      x[s.feel][s.date] = 1; if (s.feelNote) x.note = s.date + ' "' + s.feelNote + '"';
+    });
+    Object.keys(ex).forEach(function (k) {
+      var x = ex[k], g = Object.keys(x.good).length, f = Object.keys(x.flat).length;
+      lines.push('- ' + x.name + ': ' + (g ? 'worked well ×' + g : '') + (g && f ? ', ' : '') + (f ? 'didn\'t feel it ×' + f : '') + (x.note ? ' (latest: ' + x.note + ')' : ''));
+    });
+    var raw = [], fl = state.freelog || {}, well = state.well || {};
+    Object.keys(fl).forEach(function (d) { if (d >= from && d <= today && fl[d] && W.feelOf(fl[d].text)) raw.push({ d: d, t: fl[d].text }); });
+    Object.keys(well).forEach(function (d) { if (d >= from && d <= today && well[d] && W.feelOf(well[d].note)) raw.push({ d: d, t: well[d].note }); });
+    dayNotesList(state.notes, state.blocks || (state.legacyBlock ? [state.legacyBlock] : [])).forEach(function (n) {
+      if ((!n.date || (n.date >= from && n.date <= today)) && W.feelOf(n.text)) raw.push({ d: n.date || n.label, t: n.text });
+    });
+    raw.sort(function (a, b) { return a.d < b.d ? 1 : -1; }).slice(0, 12).forEach(function (r) { lines.push('- ' + r.d + ' (my words): "' + clip(r.t, 220) + '"'); });
+    return lines.length ? '\n## HOW EXERCISES FELT (last 6 weeks: favour what worked well, swap or change what I didn\'t feel)\n' + lines.join('\n') : null;
   }
 
   // Pain mentions from about-me + the last 7 days of logs and check-in notes.
@@ -343,7 +377,8 @@
     days: { type: 'array', items: strictObj({
       date: { type: 'string' },
       lifts: { type: 'array', items: strictObj({
-        exercise: { type: 'string' }, sets: { type: 'integer' }, reps: { type: 'integer' }, kg: { type: 'number' }, rpe: NUM_OR_NULL }) },
+        exercise: { type: 'string' }, sets: { type: 'integer' }, reps: { type: 'integer' }, kg: { type: 'number' }, rpe: NUM_OR_NULL,
+        feel: { type: 'string', enum: ['good', 'flat', 'none'] }, feel_note: STR_OR_NULL }) },
       cardio: { type: 'array', items: strictObj({
         type: { type: 'string' }, minutes: { type: 'number' }, km: NUM_OR_NULL, speed_kmh: NUM_OR_NULL, incline_pct: NUM_OR_NULL,
         avg_hr: NUM_OR_NULL, max_hr: NUM_OR_NULL, rpe: NUM_OR_NULL, note: { type: 'string' } }) },
@@ -352,6 +387,11 @@
     }) }
   });
 
+  var LINE_ITEM = strictObj({ exercise: { type: 'string' }, sets: { type: 'integer' }, reps: { type: 'string' }, kg: NUM_OR_NULL, reason: { type: 'string' } });
+  var WEEK_SCHEMA = strictObj({
+    days: { type: 'array', items: strictObj({ date: { type: 'string' }, focus: { type: 'string' }, lines: { type: 'array', items: LINE_ITEM } }) },
+    note: { type: 'string' }
+  });
   var BLOCK_SCHEMA = strictObj({
     reply: { type: 'string' },
     block: { anyOf: [strictObj({
@@ -363,7 +403,8 @@
   var COACH_STYLE = 'You are an experienced strength coach for one athlete (me). Be concrete and brief. ' +
     'Use the exact names "Squat", "Bench Press", "Deadlift" for the competition lifts; variants start with the lift name, e.g. "Bench Press (paused)". ' +
     'Reuse the exercise names already in my history where they match. All numbers under METRICS are computed by the app: use them, never redo the maths yourself. ' +
-    'TRAINING NOTES and "My log" lines are my own shorthand for sessions I actually did (e.g. "bench mach, 50kg 20 reps" = chest press machine 50 kg × 20): count them as real training history alongside the logged sets.';
+    'TRAINING NOTES and "My log" lines are my own shorthand for sessions I actually did (e.g. "bench mach, 50kg 20 reps" = chest press machine 50 kg × 20): count them as real training history alongside the logged sets. ' +
+    'Muscle soreness, a pump or "really felt it" means an exercise worked the muscle well: keep it and favour it. "Didn\'t feel much" means it is not working for me: swap it for another exercise for that muscle, or change the rep range (see HOW EXERCISES FELT). Soreness is only a pain issue when it is in a joint, a tendon or my back.';
 
   function base(model, system, messages, schema, maxTokens, effort) {
     return { model: model || DEFAULT_MODEL, max_tokens: maxTokens || 8000, system: system, messages: messages,
@@ -384,8 +425,66 @@
       sys += '\n\nPAIN / SENSITIVITY FLAGGED: ' + pain.map(function (p) { return '[' + p.src + (p.date ? ' ' + p.date : '') + '] "' + p.text + '"'; }).join(' ') +
         '\nYou MUST swap or skip any movement that loads the affected area (choose a pain-free alternative or drop it), and list each change in pain_adjustments.';
     }
-    var user = buildContext(state, today, opts) + '\n\nWrite today\'s plan.';
+    var user = buildContext(state, today, opts) + '\n' + weekFacts(state, C.mondayOf(today), today, null) + '\n\nWrite today\'s plan.';
     return base(opts.model, sys, [{ role: 'user', content: user }], PLAN_SCHEMA, 8000, 'medium');
+  }
+
+  // ---------- week planner ----------
+  // Facts about the week so far, all computed in code: each day's plan vs what was logged (done / swapped / missed /
+  // extra), working sets per muscle (done + still planned) against the weekly ranges, and which days to write.
+  function weekFacts(state, weekStart, today, toPlan) {
+    var st = state.settings || {}, co = state.coach || {}, ov = st.exMuscles || {}, td = st.trainDays || [];
+    var plan = (co.weeks || {})[weekStart] || null, ws = W.weekStatus(plan, state.sets || [], weekStart, today, td, ov);
+    var out = ['\n## THIS WEEK (Mon ' + weekStart + '; computed by the app, treat as facts)',
+      'My training days: ' + (td.length ? td.slice().sort(function (a, b) { return ((a + 6) % 7) - ((b + 6) % 7); }).map(function (d) { return W.DOW[d]; }).join(', ') : 'not set') + '. Other days are rest days.'];
+    ws.days.forEach(function (d) {
+      var head = d.dow + ' ' + d.date + (d.isToday ? ' (TODAY)' : '') + (d.focus ? ' [' + d.focus + ']' : '') + ': ';
+      var bits = d.rows.map(function (r) {
+        var l = r.line, p = l.exercise + ' ' + l.sets + '×' + l.reps + (l.kg ? ' @' + l.kg : '');
+        if (r.status === 'done') return p + ' DONE' + (r.done.swapped ? ' (as ' + r.done.name + ')' : '');
+        if (r.status === 'part') return p + ' PARTLY (' + r.done.n + ' working sets' + (r.done.swapped ? ' of ' + r.done.name : '') + ')';
+        if (r.status === 'missed') return p + ' MISSED';
+        return p + ' planned';
+      });
+      d.extra.forEach(function (g) { bits.push('EXTRA (not planned): ' + g.name + ' ' + setsLine(g.sets)); });
+      if (!bits.length) bits.push(d.past ? (d.train ? 'nothing logged (missed training day)' : 'rest') : d.train ? 'training day, not planned yet' : 'rest day');
+      out.push('- ' + head + bits.join('; '));
+    });
+    var mus = W.MUSCLES.map(function (m) {
+      var t = W.TARGETS[m], dn = r1(ws.done[m]), pl = r1(ws.planned[m]);
+      return W.LABEL[m] + ' ' + dn + (pl ? ' (+' + pl + ' planned)' : '') + ' / ' + t[0] + '-' + t[1];
+    });
+    out.push('Working sets per muscle this week, done (+ still planned on days not being rewritten) / weekly range. Primary muscle = 1 set, secondary = 0.5:\n' + mus.join('; '));
+    if (toPlan && toPlan.length) out.push('DAYS TO WRITE NOW: ' + toPlan.map(function (d) { return W.DOW[W.dow(d)] + ' ' + d; }).join(', '));
+    return out.join('\n');
+  }
+  // mode 'week': write every date in toPlan. mode 'day': write only toPlan[0]; the other planned days stay as they are.
+  function weekRequest(state, today, weekStart, toPlan, opts) {
+    opts = opts || {};
+    var pain = painFlags(state, today);
+    // Days being rewritten must not count as "still planned" in the muscle totals.
+    var co = Object.assign({}, state.coach || {}), weeks = Object.assign({}, co.weeks || {}), cur = weeks[weekStart];
+    if (cur && cur.days) {
+      var keep = {}; Object.keys(cur.days).forEach(function (d) { if (toPlan.indexOf(d) < 0) keep[d] = cur.days[d]; });
+      weeks[weekStart] = Object.assign({}, cur, { days: keep }); co.weeks = weeks;
+    }
+    var st2 = Object.assign({}, state, { coach: co });
+    var sys = COACH_STYLE + '\n\nTask: write my training plan for the DAYS TO WRITE NOW listed under THIS WEEK, inside the current block. ' +
+      'Return one entry in days per date to write (exactly those dates, nothing else) with a short focus label (e.g. "Bench + upper", "Squat + legs") and lines: ' +
+      'each lift with sets, reps (a number, or a range like "8-10"), kg (null for bodyweight) and ONE short reason line. ' +
+      'Look at what already happened this week: if planned work was MISSED (e.g. no legs on Monday), make it up over the remaining days, prioritising the competition lifts and muscles furthest below their weekly range, ' +
+      'but spread it out: no day more than about 30% bigger than a normal session, and no heavy squat or deadlift on back-to-back days. Count EXTRA work as done. ' +
+      'Aim to finish the week with every muscle inside its range (it is fine to drop low-priority accessories when the week is short). ' +
+      'Progress conservatively from recent performance; use sleep, stress and recent RPE to hold or back off. Do NOT prescribe cardio. ' +
+      'note: one or two sentences on how this plan handles the week so far (what was missed and where it went), else empty.';
+    if (opts.mode === 'day') sys += ' Only ONE date is being rewritten; the other days keep their plans, so fit this day around them.';
+    if (opts.request) sys += '\n\nMy request for this plan: "' + clip(opts.request, 400) + '"';
+    if (pain.length) {
+      sys += '\n\nPAIN / SENSITIVITY FLAGGED: ' + pain.map(function (p) { return '[' + p.src + (p.date ? ' ' + p.date : '') + '] "' + p.text + '"'; }).join(' ') +
+        '\nYou MUST swap or skip any movement that loads the affected area and say so in the reason.';
+    }
+    var user = buildContext(st2, today, opts) + '\n' + weekFacts(st2, weekStart, today, toPlan) + '\n\nWrite the plan for: ' + toPlan.join(', ') + '.';
+    return base(opts.model, sys, [{ role: 'user', content: user }], WEEK_SCHEMA, 12000, 'medium');
   }
 
   // logs: [{date, text}]; known: exercise names already in history.
@@ -397,6 +496,7 @@
       'Use the exact names "Squat", "Bench Press", "Deadlift" for the competition lifts and reuse these existing names where they match: ' + (known || []).slice(0, 80).join(', ') + '. ' +
       'Cardio: type (e.g. "Treadmill run", "Treadmill walk (incline)", "Outdoor run", "Bike", "Rower", "Stairs"), minutes, and km, speed_kmh, incline_pct, avg_hr, max_hr, rpe when stated (else null); put anything else (speed changes, HR drift) in note. ' +
       'checkin: sleep hours, stress /10, bodyweight kg and any pain/soreness remark as note, if mentioned, else null. ' +
+      'feel: "good" if I said the exercise worked the muscle well (pump, great soreness, really felt it), "flat" if I said I didn\'t feel it or felt nothing, else "none"; feel_note: my words about it (short), else null. ' +
       'Anything you could not interpret goes in unclear. Return one entry in days per input date, using that date.';
     var user = logs.map(function (l) { return 'DATE ' + l.date + ':\n' + l.text; }).join('\n\n');
     return base(opts.model, sys, [{ role: 'user', content: user }], PARSE_SCHEMA, 8000, 'low');
@@ -441,7 +541,12 @@
         var ex = clip(l && l.exercise, 80), n = Math.round(clampNum(l && l.sets, 1, 20) || 0), reps = Math.round(clampNum(l && l.reps, 1, 100) || 0), kg = clampNum(l && l.kg, 0, 500);
         if (!ex || !n || !reps || kg == null) { errors.push('skipped lift: ' + JSON.stringify(l)); return; }
         var rpe = clampNum(l.rpe, 1, 10); if (rpe != null) rpe = Math.round(rpe * 2) / 2;
-        for (var k = 0; k < n; k++) out.sets.push({ ex: ex, kg: kg, reps: reps, rpe: rpe });
+        var feel = l.feel === 'good' || l.feel === 'flat' ? l.feel : null, fnote = feel && l.feel_note ? clip(l.feel_note, 120) : null;
+        for (var k = 0; k < n; k++) {
+          var o = { ex: ex, kg: kg, reps: reps, rpe: rpe };
+          if (feel) { o.feel = feel; if (fnote) o.feelNote = fnote; }
+          out.sets.push(o);
+        }
       });
       (Array.isArray(d.cardio) ? d.cardio : []).forEach(function (c) {
         var min = clampNum(c && c.minutes, 1, 600);
@@ -480,6 +585,20 @@
       note: clip(obj.note, 300) };
   }
 
+  // Validates a week plan. allowed: the dates that were asked for; anything else is dropped.
+  // Returns {ok, errors[], days: {date: {focus, lines}}, note}
+  function validateWeek(obj, allowed) {
+    if (!obj || !Array.isArray(obj.days)) return { ok: false, errors: ['no days array'], days: {} };
+    var ok = {}, errors = [], days = {};
+    (allowed || []).forEach(function (d) { ok[d] = 1; });
+    obj.days.forEach(function (d) {
+      if (!d || !isDate(d.date) || !ok[d.date]) { errors.push('unexpected day ' + (d && d.date)); return; }
+      var v = validatePlan({ lines: d.lines || [] });
+      errors = errors.concat(v.errors || []);
+      days[d.date] = { focus: clip(d.focus, 60), lines: v.lines || [] };
+    });
+    return { ok: Object.keys(days).length > 0, errors: errors, days: days, note: clip(obj.note, 400) };
+  }
   function validateBlock(obj) {
     if (!obj || typeof obj.reply !== 'string') return { ok: false, errors: ['no reply'] };
     var b = obj.block, block = null;
@@ -581,7 +700,8 @@
     parseRequest: parseRequest, blockRequest: blockRequest, validateParse: validateParse, validatePlan: validatePlan,
     validateBlock: validateBlock, planLines: planLines, parseSummary: parseSummary, friendlyError: friendlyError,
     callClaude: callClaude, readMessage: readMessage, buildBackup: buildBackup, maskKey: maskKey,
-    PLAN_SCHEMA: PLAN_SCHEMA, PARSE_SCHEMA: PARSE_SCHEMA, BLOCK_SCHEMA: BLOCK_SCHEMA };
+    PLAN_SCHEMA: PLAN_SCHEMA, PARSE_SCHEMA: PARSE_SCHEMA, BLOCK_SCHEMA: BLOCK_SCHEMA, WEEK_SCHEMA: WEEK_SCHEMA,
+    weekFacts: weekFacts, weekRequest: weekRequest, validateWeek: validateWeek, feelSection: feelSection };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GymCoach = api;
 })(this);

@@ -1,6 +1,17 @@
 # Gym App 2
 
-Last updated: 2026-12-01
+Last updated: 2026-12-08
+
+## Week tab, PBs, muscle map, goals (2026-12-08)
+
+- **Week tab:** Mon–Sun strip plus a card per day. Days already gone show what was planned against what was logged: done, partly done (counted in working sets), missed, swapped (same lift, or same main muscle) and extra. **Plan my week** / **Redo rest of week** writes the remaining training days; **Redo this day** rewrites one. Before the AI is called, the code works out what was missed and the sets per muscle, and passes them as facts, so missed work gets spread over the rest of the week. Stored in `coach.weeks[weekStart]`, which is backed up with the rest of the coach data. Today's entry also shows on the Coach tab.
+- **Training days:** `settings.trainDays` (default Mon, Tue, Wed, Fri, Sat), editable in Data → Settings.
+- **Current 1RM best guess** (Week and Stats): your best RPE-adjusted set of the competition lift (1–12 reps), faded 0.5% a week once it is more than 2 weeks old (at most 10%), falling back to the Settings 1RM. `week.js` → `liftEstimate`.
+- **Sets per muscle:** front/back body diagram plus bars against weekly ranges. Primary muscle = 1 set, secondary = ½. Sets under 65% of that day's top set count as warm-ups and are left out. The exercise → muscle library is in `week.js` (`LIB`); for exercises it doesn't recognise, you pick a muscle in the app (`settings.exMuscles`).
+- **PBs:** a PB sheet on Stats (best e1RM set, heaviest set, dates). Each plan line shows the PB and last set before that day, plus "PB if you hit it". The 📈 button opens the e1RM chart, with the goal drawn as a line.
+- **Goals:** `settings.goals` (default bench 120 kg). Shows the gap, sets at RPE 8 worth that max, and machine equivalents from **your own** machine-vs-barbell ratio. This needs 2+ sessions within 3 weeks of a barbell session; until then it says "not enough data yet".
+- **How sessions felt:** the log parse tags each lift `feel: good|flat`, and the coach context gets a "HOW EXERCISES FELT" section. Muscle soreness no longer triggers the pain rule; only soreness in a joint, a tendon or the back does.
+- Tests: `test-week.js`.
 
 A separate copy of Gym Tracker with the AI coach (built from the `ai-coach` branch of mattffc/gym-tracker), installed from the browser. No app store, no account, no server.
 

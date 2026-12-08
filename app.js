@@ -4,7 +4,7 @@
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
-  var C = window.GymCalc, G = window.GymCoach, S = window.GymSync;
+  var C = window.GymCalc, G = window.GymCoach, S = window.GymSync, W = window.GymWeek;
   var K = { sets: 'gymapp2.sets.v1', well: 'gymapp2.well.v1', blocks: 'gymapp2.blocks.v1',
     settings: 'gymapp2.settings.v1', notes: 'gymapp2.daynotes.v1', sel: 'gymapp2.sel.v2', stat: 'gymapp2.stat.v1',
     cardio: 'gymapp2.cardio.v1', freelog: 'gymapp2.freelog.v1', coach: 'gymapp2.coach.v1', schema: 'gymapp2.schema',
@@ -70,7 +70,12 @@
   settings.hr = settings.hr || {}; // {age, restHr, maxHr}
   settings.model = settings.model || G.DEFAULT_MODEL;
   var freelog = get(K.freelog, {}); // date -> {text, updated, parsedHash, summary, parsedAt}
-  var coach = Object.assign({ about: '', block: null, blockHistory: [], chat: [], plans: {} }, get(K.coach, {}));
+  var coach = Object.assign({ about: '', block: null, blockHistory: [], chat: [], plans: {}, weeks: {} }, get(K.coach, {}));
+  coach.weeks = coach.weeks || {}; // weekStart -> {created, model, note, days: {date: {focus, lines, created}}}
+  // Week planner settings (Matt 08.12.26: trains Mon, Tue, Wed, Fri, Sat; first goal a 120 kg bench).
+  if (!Array.isArray(settings.trainDays)) settings.trainDays = [1, 2, 3, 5, 6];
+  if (!Array.isArray(settings.goals)) settings.goals = [{ lift: 'bench', kg: 120, by: '' }];
+  settings.exMuscles = settings.exMuscles || {};
   function saveCoach() { return put(K.coach, coach); }
   function coachState() { return { sets: sets, well: well, cardio: cardio, freelog: freelog, coach: coach, settings: settings, legacyBlock: activeBlock(), notes: notes, blocks: blocks }; }
 
@@ -89,12 +94,12 @@
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { if (settings.theme === 'system') applyTheme(); });
 
   // ---------- tabs ----------
-  var VIEWS = ['viewCoach', 'viewBlock', 'viewTrain', 'viewBody', 'viewStats', 'viewData'];
+  var VIEWS = ['viewCoach', 'viewWeek', 'viewBlock', 'viewTrain', 'viewBody', 'viewStats', 'viewData'];
   function showView(id) {
     if (VIEWS.indexOf(id) < 0) id = 'viewCoach';
     VIEWS.forEach(function (v) { $(v).hidden = v !== id; });
     document.querySelectorAll('.tab').forEach(function (t) { var on = t.dataset.view === id; t.classList.toggle('on', on); t.setAttribute('aria-selected', on); });
-    ({ viewCoach: renderCoach, viewBlock: renderBlock, viewTrain: renderTrain, viewBody: renderBody, viewStats: renderStats, viewData: renderData })[id]();
+    ({ viewCoach: renderCoach, viewWeek: renderWeek, viewBlock: renderBlock, viewTrain: renderTrain, viewBody: renderBody, viewStats: renderStats, viewData: renderData })[id]();
     window.scrollTo(0, 0);
   }
   document.querySelectorAll('.tab').forEach(function (t) { t.onclick = function () { showView(t.dataset.view); }; });
@@ -421,24 +426,30 @@
     return e;
   }
   // pts: [{date, v, pr}] oldest first
-  function lineChart(box, pts, unit) {
+  function lineChart(box, pts, unit, goal) {
     box.textContent = '';
     if (pts.length < 2) return false;
-    var W = 520, H = 230, L = 46, R = 12, T = 12, B = 26;
+    goal = num(goal);
+    var CW = 520, H = 230, L = 46, R = 12, T = 12, B = 26;
     var t0 = Date.parse(pts[0].date), t1 = Date.parse(pts[pts.length - 1].date), span = Math.max(t1 - t0, 1);
     var vals = pts.map(function (p) { return p.v; });
+    if (goal) vals = vals.concat([goal]);
     var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals), pad = Math.max((hi - lo) * 0.15, unit === 'kg' ? 2.5 : 0.5);
     lo -= pad; hi += pad;
-    var x = function (d) { return L + (Date.parse(d) - t0) / span * (W - L - R); };
+    var x = function (d) { return L + (Date.parse(d) - t0) / span * (CW - L - R); };
     var y = function (v) { return T + (hi - v) / (hi - lo) * (H - T - B); };
-    var g = svg('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'Trend chart' });
+    var g = svg('svg', { viewBox: '0 0 ' + CW + ' ' + H, role: 'img', 'aria-label': 'Trend chart' });
     [lo + pad, (lo + hi) / 2, hi - pad].forEach(function (v) {
-      g.appendChild(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' }));
+      g.appendChild(svg('line', { x1: L, x2: CW - R, y1: y(v), y2: y(v), class: 'grid' }));
       var t = svg('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'ax' }); t.textContent = Math.round(v * 10) / 10; g.appendChild(t);
     });
     [pts[0], pts[pts.length - 1]].forEach(function (p, i) {
       var t = svg('text', { x: x(p.date), y: H - 6, 'text-anchor': i ? 'end' : 'start', class: 'ax' }); t.textContent = shortDate(p.date); g.appendChild(t);
     });
+    if (goal) {
+      g.appendChild(svg('line', { x1: L, x2: CW - R, y1: y(goal), y2: y(goal), class: 'goal' }));
+      var gt = svg('text', { x: CW - R - 4, y: y(goal) - 5, 'text-anchor': 'end', class: 'ax goalt' }); gt.textContent = 'goal ' + goal; g.appendChild(gt);
+    }
     g.appendChild(svg('polyline', { points: pts.map(function (p) { return x(p.date) + ',' + y(p.v); }).join(' '), class: 'ln' }));
     pts.forEach(function (p) {
       var c = svg('circle', { cx: x(p.date), cy: y(p.v), r: p.pr ? 5 : 3.5, class: p.pr ? 'pr' : 'pt' });
@@ -516,23 +527,12 @@
     $('emptyStats').hidden = sets.length > 0 || cardio.length > 0;
     // KPIs: best e1RM in the last 4 weeks vs the 4 before
     var kp = $('kpis'); kp.textContent = ''; var total = 0, have = 0;
-    ['squat', 'bench', 'deadlift'].forEach(function (c) {
-      var now = C.bestE1rmBetween(sets, c, C.addDays(today, -27), today);
-      var all = C.bestE1rmBetween(sets, c, '0000', '9999');
-      var before = C.bestE1rmBetween(sets, c, C.addDays(today, -55), C.addDays(today, -28));
-      var shown = now != null ? now : all;
-      var box = el('div', 'kpi');
-      box.appendChild(el('div', 'l', c === 'bench' ? 'Bench' : c[0].toUpperCase() + c.slice(1)));
-      box.appendChild(el('div', 'v', shown != null ? String(C.round1(shown)) : '--'));
-      var d = now != null && before != null ? now - before : null;
-      box.appendChild(el('div', 'd ' + (d == null ? '' : d > 0.5 ? 'up' : d < -0.5 ? 'down' : ''),
-        d == null ? (now == null && all != null ? 'none in 4 wk' : '') : (d >= 0 ? '+' : '') + C.round1(d) + ' kg / 4 wk'));
-      kp.appendChild(box);
-      if (shown != null) { total += shown; have++; }
-    });
+    var est = renderEstimates(kp);
+    total = est.total; have = est.have;
     var bw = latestBw();
     $('kpiNote').textContent = have === 3 ? 'Total ' + C.round1(total) + ' kg' + (bw ? ' · ' + C.round1(total / bw) + '× bodyweight (' + bw + ' kg)' : '') +
-      '. RPE-based e1RM from the competition lifts, best of the last 4 weeks.' : 'Log squat, bench and deadlift with an RPE to see your e1RMs.';
+      '. Same best guess as on the Week tab.' : 'Log squat, bench and deadlift with an RPE to see your e1RMs.';
+    renderPbs();
 
     var weeks = C.weeklyStats(sets, well);
     var sig = C.signals(weeks, sets, today), sl = $('sigList'); sl.textContent = '';
@@ -707,6 +707,8 @@
         var lines = G.clampPlan(v.lines, sets, today); // guardrail: the code, not the model, has the last word on load
         coach.plans[today] = { created: new Date().toISOString(), model: r.model || settings.model, lines: lines, pain: v.pain, note: v.note,
           cardio: v.cardio, parsed: parsed };
+        var wk = coach.weeks[C.mondayOf(today)];
+        if (wk) { wk.days = wk.days || {}; wk.days[today] = { focus: (wk.days[today] || {}).focus || '', lines: lines, created: coach.plans[today].created }; }
         saveCoach();
         if (navigator.vibrate) navigator.vibrate(30);
       });
@@ -717,28 +719,26 @@
       renderPlan();
     });
   }
+  // Today's plan: the newer of a one-off "Create today's plan" and today's entry in the week plan.
+  function todayPlan(today) {
+    var p = coach.plans[today], wk = coach.weeks[C.mondayOf(today)], wd = wk && wk.days && wk.days[today];
+    if (wd && wd.lines && wd.lines.length && (!p || (wd.created || '') > (p.created || ''))) return { created: wd.created || wk.created, lines: wd.lines, focus: wd.focus, note: '', pain: [], fromWeek: true };
+    return p;
+  }
   function renderPlan() {
-    var today = todayStr(), p = coach.plans[today], shownDate = today;
+    var today = todayStr(), p = todayPlan(today), shownDate = today;
     if (!p) { // show the most recent plan, labelled, so there is always something to look at offline
       var ds = Object.keys(coach.plans).sort(); shownDate = ds[ds.length - 1]; p = shownDate ? coach.plans[shownDate] : null;
     }
     var ol = $('planList'); ol.textContent = '';
     $('planPain').textContent = ''; $('planNote').textContent = '';
-    $('planBtn').textContent = coach.plans[today] ? 'Re-plan today' : 'Create today\'s plan';
+    $('planBtn').textContent = p && shownDate === today ? 'Re-plan today' : 'Create today\'s plan';
     $('planEmpty').hidden = !!p;
     if (!busy && p && p.parsed && shownDate === today && !$('parsedList').children.length) renderParsed(p.parsed);
     if (!p) { $('planMeta').textContent = ''; return; }
-    $('planMeta').textContent = (shownDate === today ? 'Planned ' : 'Last plan, ' + shortDate(shownDate) + ', ') +
-      new Date(p.created).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-    p.lines.forEach(function (l) {
-      var li = el('li'), top = el('div', 'pl');
-      top.appendChild(el('b', null, l.exercise));
-      top.appendChild(el('span', 'pv', l.sets + '×' + l.reps + (l.kg != null && l.kg > 0 ? ' @ ' + l.kg + ' kg' : '')));
-      li.appendChild(top);
-      if (l.reason) li.appendChild(el('span', 'pr', l.reason));
-      if (l.clamped) li.appendChild(el('span', 'pc', 'Capped from ' + l.clamped.from + ' kg (' + l.clamped.why + ')'));
-      ol.appendChild(li);
-    });
+    $('planMeta').textContent = (shownDate === today ? (p.fromWeek ? 'From your week plan' + (p.focus ? ' · ' + p.focus : '') : 'Planned ') : 'Last plan, ' + shortDate(shownDate) + ', ') +
+      (p.fromWeek ? '' : new Date(p.created).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
+    p.lines.forEach(function (l) { ol.appendChild(planLineEl(l, shownDate, null)); });
     if (G.PRESCRIBE_CARDIO) (p.cardio || []).forEach(function (c) { var li = el('li'); li.appendChild(el('b', null, c.type + ' ' + (c.minutes || '') + ' min')); li.appendChild(el('span', 'pr', c.detail + (c.reason ? ' (' + c.reason + ')' : ''))); ol.appendChild(li); });
     (p.pain || []).forEach(function (t) { $('planPain').appendChild(el('li', 'bad', t)); });
     $('planNote').textContent = p.note || '';
@@ -801,6 +801,397 @@
     }).catch(function (e) { $('logSaved').textContent = e.message || String(e); })
       .then(function () { busy = false; $('logParse').disabled = false; status('planStatus', ''); });
   };
+
+  // ---------- WEEK: whole-week plan, done vs missed, sets per muscle, current maxes, PBs, goals ----------
+  var LIFT_NAME = { squat: 'Squat', bench: 'Bench', deadlift: 'Deadlift' };
+  var CONF = { good: 'solid', ok: 'fair', rough: 'rough, no RPE', old: 'old data', setting: 'from Settings' };
+  function setTxt(s) { return s.kg + '×' + s.reps + (s.rpe != null ? ' @' + s.rpe : ''); }
+  // Current 1RM best guess for the three lifts, as KPI tiles. Used on Week and Stats.
+  function renderEstimates(box) {
+    var est = W.estimates(sets, todayStr(), settings.oneRM), total = 0, have = 0;
+    box.textContent = '';
+    ['squat', 'bench', 'deadlift'].forEach(function (c) {
+      var e = est[c], k = el('div', 'kpi'), d = e ? e.delta : null;
+      k.appendChild(el('div', 'l', LIFT_NAME[c]));
+      k.appendChild(el('div', 'v', e ? String(e.kg) : '--'));
+      k.appendChild(el('div', 'd ' + (d == null ? '' : d > 0.5 ? 'up' : d < -0.5 ? 'down' : ''),
+        e ? (d != null && d !== 0 ? (d > 0 ? '+' : '') + d + ' kg / 4 wk' : CONF[e.conf]) : 'no data'));
+      if (e) { total += e.kg; have++; k.title = e.note; }
+      box.appendChild(k);
+    });
+    return { total: total, have: have, est: est };
+  }
+  function chartBtn(name) {
+    var b = el('button', 'chartbtn', '📈'); b.type = 'button'; b.setAttribute('aria-label', 'Estimated 1RM over time: ' + name);
+    b.onclick = function (e) { e.stopPropagation(); openChart(name); };
+    return b;
+  }
+  function setsSummary(list) {
+    var g = [];
+    list.forEach(function (s) {
+      var last = g[g.length - 1];
+      if (last && last.kg === s.kg && last.reps === s.reps && (last.rpe || null) === (s.rpe || null)) last.n++;
+      else g.push({ kg: s.kg, reps: s.reps, rpe: s.rpe, n: 1 });
+    });
+    return g.map(function (x) { return (x.n > 1 ? x.n + '× ' : '') + x.kg + '×' + x.reps + (x.rpe ? ' @' + x.rpe : ''); }).join(', ');
+  }
+  // "PB 100×5 @8 (12 Nov) · last 95×6 @7 (1 Dec)", counting only sets before the plan's date.
+  function pbLine(l, date) {
+    var pr = W.prFor(sets, l.exercise, date);
+    if (!pr) return { text: 'New exercise: no history yet' };
+    var bits = [], ls = pr.lastSet;
+    if (pr.best) bits.push('PB ' + setTxt(pr.best) + ' (' + shortDate(pr.best.date) + ')');
+    if (ls && !(pr.best && ls.date === pr.best.date)) bits.push('last ' + setTxt(ls) + ' (' + shortDate(ls.date) + ')');
+    var reps = W.firstNum(l.reps), kg = num(l.kg), isPb = false;
+    if (reps && kg > 0) { var rb = pr.repBest(reps); isPb = !rb || kg > rb.kg; }
+    if (isPb) bits.push('🏆 PB if you hit it');
+    return { text: bits.join(' · '), isPb: isPb };
+  }
+  var ICON = { done: '✔', part: '◐', missed: '✖', todo: '' };
+  // One plan line with PB + 📈; row (from W.weekStatus) adds what was actually done.
+  function planLineEl(l, date, row) {
+    var li = el('li', row ? 'st-' + row.status : ''), top = el('div', 'pl');
+    top.appendChild(el('b', null, l.exercise)); // status icon is the numbered circle (CSS), not repeated here
+    var right = el('span', 'pvr');
+    right.appendChild(el('span', 'pv', l.sets + '×' + l.reps + (l.kg != null && l.kg > 0 ? ' @ ' + l.kg + ' kg' : '')));
+    right.appendChild(chartBtn(row && row.done && row.done.swapped ? row.done.name : l.exercise));
+    top.appendChild(right); li.appendChild(top);
+    var pb = pbLine(l, date);
+    li.appendChild(el('span', 'pb' + (pb.isPb ? ' would' : ''), pb.text));
+    if (row && row.done) li.appendChild(el('span', 'did', 'Did: ' + (row.done.swapped ? row.done.name + ' ' : '') + setsSummary(row.done.sets)));
+    else if (row && row.status === 'missed') li.appendChild(el('span', 'did miss', 'Missed'));
+    if (l.reason && !(row && row.status === 'done')) li.appendChild(el('span', 'pr', l.reason));
+    if (l.clamped) li.appendChild(el('span', 'pc', 'Capped from ' + l.clamped.from + ' kg (' + l.clamped.why + ')'));
+    return li;
+  }
+
+  // PB sheet (Stats tab)
+  function renderPbs() {
+    var rows = W.prTable(sets, settings.exMuscles, todayStr()), box = $('pbList'), mode = $('pbSort').value;
+    box.textContent = '';
+    if (!rows.length) { box.appendChild(el('p', 'muted', 'No sets logged yet.')); return; }
+    if (mode === 'recent') rows = rows.filter(function (r) { return r.best; }).sort(function (a, b) { return a.best.date < b.best.date ? 1 : a.best.date > b.best.date ? -1 : 0; });
+    var lastGroup = null, ul = null;
+    rows.forEach(function (r) {
+      var g = mode === 'recent' ? '' : C.isMain(r.name) ? 'Competition lifts' : r.muscle ? W.LABEL[r.muscle] : 'Other';
+      if (!ul || g !== lastGroup) { if (g) box.appendChild(el('h4', 'pbg', g)); ul = el('ul', 'sets pbl'); box.appendChild(ul); lastGroup = g; }
+      var li = el('li', 'hist'), top = el('div', 'hrow'), nm = el('span', 'name', r.name);
+      if (r.isNew) nm.appendChild(el('span', 'tag', 'new PB'));
+      top.appendChild(nm);
+      var right = el('span', 'pvr'); right.appendChild(el('b', 'num', r.best ? fmt(r.best.e1rm) : '--')); right.appendChild(chartBtn(r.name));
+      top.appendChild(right); li.appendChild(top);
+      var bits = [];
+      if (r.best) bits.push('best ' + setTxt(r.best) + ' (' + shortDate(r.best.date) + ')');
+      if (r.heavy && (!r.best || r.heavy.kg !== r.best.kg || r.heavy.reps !== r.best.reps)) bits.push('heaviest ' + setTxt(r.heavy) + ' (' + shortDate(r.heavy.date) + ')');
+      bits.push(r.sessions + (r.sessions === 1 ? ' session' : ' sessions'));
+      li.appendChild(el('span', 'muted', bits.join(' · ')));
+      ul.appendChild(li);
+    });
+  }
+  $('pbSort').addEventListener('change', renderPbs);
+
+  // 📈 pop-up: e1RM per session for one exercise, PBs marked, goal line for the competition lifts.
+  var dlgName = null, dlgRange = 0;
+  function openChart(name) {
+    dlgName = name; renderDlg();
+    var d = $('chartDlg'); if (d.open) return;
+    if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+  }
+  function renderDlg() {
+    var name = dlgName, today = todayStr(), k = C.normName(name);
+    $('dlgTitle').textContent = name;
+    document.querySelectorAll('#chartDlg .seg button').forEach(function (b) { b.classList.toggle('on', +b.dataset.r === dlgRange); });
+    var hist = C.exerciseHistory(workouts(), name, 'rpe');
+    var shown = dlgRange ? hist.filter(function (h) { return h.date >= C.addDays(today, -dlgRange); }) : hist;
+    var cat = C.isMain(name) ? C.liftCat(name) : null, goal = null;
+    if (cat) settings.goals.forEach(function (g) { if (g.lift === cat && goal == null) goal = num(g.kg); });
+    var drawn = lineChart($('dlgChart'), shown.map(function (h) { return { date: h.date, v: h.best, pr: h.pr }; }), 'kg', goal);
+    var pr = W.prFor(sets, name, null);
+    $('dlgNote').textContent = (drawn ? 'Best estimated 1RM per session (RPE-adjusted where you logged RPE). Big dots are PBs' + (goal ? '; the dashed line is your goal' : '') + '. '
+      : shown.length ? 'Only one session in this range: log it again to see a line. ' : 'Nothing logged in this range. ') +
+      (pr && pr.best ? 'PB: ' + setTxt(pr.best) + ' on ' + shortDate(pr.best.date) + ' (e1RM ' + C.round1(pr.best.e1rm) + ' kg).' : '');
+    var feel = {};
+    sets.forEach(function (s) {
+      if (C.normName(s.ex) !== k || !s.feel) return;
+      feel[s.date] = (s.feel === 'good' ? '💪 felt it' : '😐 didn\'t feel much') + (s.feelNote ? ': ' + s.feelNote : '');
+    });
+    var ul = $('dlgList'); ul.textContent = '';
+    hist.slice().reverse().slice(0, 30).forEach(function (h) {
+      var li = el('li', 'hist'), top = el('div', 'hrow');
+      top.appendChild(el('span', 'name', shortDate(h.date) + (h.pr ? ' · PB' : '')));
+      top.appendChild(el('b', 'num', fmt(h.best)));
+      li.appendChild(top);
+      li.appendChild(el('span', 'muted', h.sets.map(function (s) { return s.w + '×' + s.r + (s.rpe ? '@' + s.rpe : ''); }).join(', ') + (feel[h.date] ? ' · ' + feel[h.date] : '')));
+      ul.appendChild(li);
+    });
+  }
+  function closeDlg() { var d = $('chartDlg'); if (d.close) d.close(); else d.removeAttribute('open'); }
+  $('dlgClose').onclick = closeDlg;
+  $('chartDlg').addEventListener('click', function (e) { if (e.target === this) closeDlg(); });
+  document.querySelectorAll('#chartDlg .seg button').forEach(function (b) { b.onclick = function () { dlgRange = +b.dataset.r; renderDlg(); }; });
+
+  // The week
+  var wkStart = null, mmMode = 'done';
+  var STAT = { done: ['✔', 'Done'], part: ['◐', 'Partly done'], missed: ['✖', 'Missed'], extra: ['➕', 'Extra session'], rest: ['', 'Rest'],
+    today: ['●', 'Today'], open: ['○', 'Not planned yet'], planned: ['○', 'Planned'], active: ['◐', 'In progress'] };
+  function weekLabel(ws) {
+    var t = C.mondayOf(todayStr()), r = shortDate(ws) + '–' + shortDate(C.addDays(ws, 6));
+    return ws === t ? 'This week · ' + r : ws === C.addDays(t, 7) ? 'Next week · ' + r : ws === C.addDays(t, -7) ? 'Last week · ' + r : 'Week of ' + r;
+  }
+  function renderWeek() {
+    var today = todayStr(); if (!wkStart) wkStart = C.mondayOf(today);
+    var est = renderEstimates($('estKpis'));
+    $('estTotal').textContent = est.have === 3 ? 'total ' + C.round1(est.total) + ' kg' : '';
+    $('estNote').textContent = ['squat', 'bench', 'deadlift'].map(function (c) {
+      var e = est.est[c]; if (!e) return null;
+      if (!e.src) return LIFT_NAME[c] + ': ' + e.note;
+      return LIFT_NAME[c] + ': from ' + setTxt(e.src) + ' on ' + shortDate(e.src.date) + (e.raw && e.raw - e.kg > 0.5 ? ', faded for age' : '') + ' (' + CONF[e.conf] + ')';
+    }).filter(Boolean).join('. ') +
+      '. Your best RPE-adjusted set on the competition lift, faded 0.5% a week once it is over 2 weeks old. Updates every time you log.';
+    var plan = coach.weeks[wkStart] || null, ws = W.weekStatus(plan, sets, wkStart, today, settings.trainDays, settings.exMuscles);
+    var toPlan = W.datesToPlan(wkStart, today, settings.trainDays, sets);
+    var hasPlan = toPlan.some(function (d) { return plan && plan.days && plan.days[d]; });
+    $('wkTitle').textContent = weekLabel(wkStart);
+    renderStrip(ws);
+    $('wkPlanBtn').hidden = !toPlan.length; $('wkAskWrap').hidden = !toPlan.length;
+    $('wkPlanBtn').textContent = hasPlan ? 'Redo rest of week' : wkStart > C.mondayOf(today) ? 'Plan this week' : 'Plan my week';
+    $('wkNote').textContent = plan && plan.note ? plan.note : !toPlan.length ? (wkStart < C.mondayOf(today) ? 'A past week: what was planned and what you did.' : 'No training days left this week.') : '';
+    renderMuscles(ws);
+    renderDays(ws, toPlan);
+    renderGoals(est.est);
+  }
+  function renderStrip(ws) {
+    var box = $('wkStrip'); box.textContent = '';
+    ws.days.forEach(function (d) {
+      var b = el('button', 'wd s-' + d.status + (d.isToday ? ' now' : '') + (d.train ? '' : ' off'));
+      b.type = 'button';
+      b.appendChild(el('span', 'wdn', d.dow));
+      b.appendChild(el('span', 'wdd', String(+d.date.slice(8))));
+      b.appendChild(el('span', 'wdi', STAT[d.status][0] || '·'));
+      b.appendChild(el('span', 'wdf', d.focus || (d.status === 'rest' ? 'rest' : '')));
+      b.setAttribute('aria-label', d.dow + ' ' + shortDate(d.date) + ': ' + STAT[d.status][1] + (d.focus ? ', ' + d.focus : ''));
+      b.onclick = function () { var c = $('day-' + d.date); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+      box.appendChild(b);
+    });
+  }
+  function renderDays(ws, toPlan) {
+    var box = $('weekDays'); box.textContent = '';
+    ws.days.forEach(function (d) {
+      var card = el('section', 'card day s-' + d.status + (d.isToday ? ' now' : '')); card.id = 'day-' + d.date;
+      var h = el('div', 'card-head'), t = el('h2', null, d.dow + ' ' + shortDate(d.date));
+      if (d.focus) t.appendChild(el('span', 'focus', d.focus));
+      h.appendChild(t); h.appendChild(el('span', 'pill s-' + d.status, STAT[d.status][1]));
+      card.appendChild(h);
+      if (d.status === 'rest') { card.classList.add('slim'); box.appendChild(card); return; }
+      if (d.rows.length) { var ol = el('ol', 'plan'); d.rows.forEach(function (r) { ol.appendChild(planLineEl(r.line, d.date, r)); }); card.appendChild(ol); }
+      else if (!d.extra.length) card.appendChild(el('p', 'muted', d.past ? 'Nothing logged.' : 'Not planned yet.'));
+      if (d.extra.length) {
+        var ul = el('ul', 'plan extra');
+        d.extra.forEach(function (g) {
+          var li = el('li', 'st-extra'), top = el('div', 'pl'), r = el('span', 'pvr');
+          top.appendChild(el('b', null, g.name));
+          r.appendChild(el('span', 'pv', setsSummary(g.sets))); r.appendChild(chartBtn(g.name)); top.appendChild(r);
+          li.appendChild(top); li.appendChild(el('span', 'did', d.rows.length ? 'Extra: not in the plan' : 'Unplanned session'));
+          ul.appendChild(li);
+        });
+        card.appendChild(ul);
+      }
+      if (toPlan.indexOf(d.date) >= 0 || (d.future && d.rows.length)) {
+        var b = el('button', 'ghost small', d.rows.length ? 'Redo this day' : 'Plan this day'), bb = el('div', 'btns');
+        b.onclick = function () { runWeekPlan([d.date], 'day'); };
+        bb.appendChild(b); card.appendChild(bb);
+      }
+      box.appendChild(card);
+    });
+  }
+
+  // Muscle map: front + back figures, each region coloured by this week's working sets against its range.
+  var BODY = {
+    front: [
+      ['front_delts', 'e', [[66, 86, 11, 11], [134, 86, 11, 11]]],
+      ['side_delts', 'e', [[48, 95, 7, 11], [152, 95, 7, 11]]],
+      ['chest', 'r', [[74, 77, 25, 33], [101, 77, 25, 33]]],
+      ['biceps', 'e', [[51, 130, 8, 19], [149, 130, 8, 19]]],
+      ['forearms', 'e', [[45, 182, 7, 24], [155, 182, 7, 24]]],
+      ['abs', 'r', [[84, 114, 32, 70]]],
+      ['quads', 'e', [[82, 254, 13, 42], [118, 254, 13, 42]]],
+      ['adductors', 'e', [[100, 226, 5, 20]]]
+    ],
+    back: [
+      ['upper_back', 'p', ['100,58 130,80 122,112 78,112 70,80']],
+      ['rear_delts', 'e', [[62, 88, 10, 10], [138, 88, 10, 10]]],
+      ['triceps', 'e', [[51, 130, 8, 19], [149, 130, 8, 19]]],
+      ['lats', 'p', ['78,114 98,114 98,156 84,160 72,126', '122,114 102,114 102,156 116,160 128,126']],
+      ['lower_back', 'r', [[86, 160, 28, 24]]],
+      ['glutes', 'e', [[87, 204, 13, 16], [113, 204, 13, 16]]],
+      ['hamstrings', 'e', [[83, 262, 13, 36], [117, 262, 13, 36]]],
+      ['calves', 'e', [[85, 336, 10, 27], [115, 336, 10, 27]]]
+    ]
+  };
+  function silhouette(g) {
+    [['circle', { cx: 100, cy: 34, r: 18 }], ['rect', { x: 93, y: 50, width: 14, height: 10, rx: 3 }],
+     ['polygon', { points: '70,64 130,64 136,110 126,198 74,198 64,110' }],
+     ['ellipse', { cx: 51, cy: 128, rx: 11, ry: 26 }], ['ellipse', { cx: 149, cy: 128, rx: 11, ry: 26 }],
+     ['ellipse', { cx: 45, cy: 182, rx: 9, ry: 28 }], ['ellipse', { cx: 155, cy: 182, rx: 9, ry: 28 }],
+     ['circle', { cx: 43, cy: 216, r: 6 }], ['circle', { cx: 157, cy: 216, r: 6 }],
+     ['ellipse', { cx: 83, cy: 258, rx: 16, ry: 50 }], ['ellipse', { cx: 117, cy: 258, rx: 16, ry: 50 }],
+     ['ellipse', { cx: 85, cy: 336, rx: 11, ry: 31 }], ['ellipse', { cx: 115, cy: 336, rx: 11, ry: 31 }],
+     ['ellipse', { cx: 84, cy: 372, rx: 11, ry: 5 }], ['ellipse', { cx: 116, cy: 372, rx: 11, ry: 5 }]
+    ].forEach(function (p) { p[1].class = 'sil'; g.appendChild(svg(p[0], p[1])); });
+  }
+  function bodySvg(counts) {
+    var root = svg('svg', { viewBox: '0 0 420 392', role: 'img', 'aria-label': 'Working sets per muscle this week, front and back' });
+    ['front', 'back'].forEach(function (side, i) {
+      var g = svg('g', { transform: 'translate(' + (i * 220) + ',0)' });
+      silhouette(g);
+      BODY[side].forEach(function (reg) {
+        var m = reg[0], n = counts[m], cls = 'mm b-' + W.band(m, n), lx = null, ly = null;
+        reg[2].forEach(function (s, j) {
+          var shape;
+          if (reg[1] === 'e') { shape = svg('ellipse', { cx: s[0], cy: s[1], rx: s[2], ry: s[3], class: cls }); if (!j) { lx = s[0]; ly = s[1]; } }
+          else if (reg[1] === 'r') { shape = svg('rect', { x: s[0], y: s[1], width: s[2], height: s[3], rx: 6, class: cls }); if (!j) { lx = s[0] + s[2] / 2; ly = s[1] + s[3] / 2; } }
+          else {
+            shape = svg('polygon', { points: s, class: cls });
+            if (!j) { var pts = s.split(' ').map(function (p) { return p.split(',').map(Number); }); lx = C.mean(pts.map(function (p) { return p[0]; })); ly = C.mean(pts.map(function (p) { return p[1]; })); }
+          }
+          var tt = svg('title', {}); tt.textContent = W.LABEL[m] + ': ' + C.round1(n) + ' sets (range ' + W.TARGETS[m].join('–') + ')'; shape.appendChild(tt);
+          g.appendChild(shape);
+        });
+        var tx = svg('text', { x: lx, y: ly + 4, 'text-anchor': 'middle', class: 'mmn' }); tx.textContent = String(C.round1(n)); g.appendChild(tx);
+      });
+      var lab = svg('text', { x: 100, y: 390, 'text-anchor': 'middle', class: 'ax' }); lab.textContent = side === 'front' ? 'Front' : 'Back'; g.appendChild(lab);
+      root.appendChild(g);
+    });
+    return root;
+  }
+  function renderMuscles(ws) {
+    var counts = {};
+    W.MUSCLES.forEach(function (m) { counts[m] = ws.done[m] + (mmMode === 'all' ? ws.planned[m] : 0); });
+    $('mmDone').classList.toggle('on', mmMode === 'done'); $('mmAll').classList.toggle('on', mmMode === 'all');
+    $('muscleMap').textContent = ''; $('muscleMap').appendChild(bodySvg(counts));
+    var ul = $('muscleList'); ul.textContent = '';
+    W.MUSCLES.forEach(function (m) {
+      var n = counts[m], t = W.TARGETS[m], li = el('li', 'b-' + W.band(m, n)), max = Math.max(t[1] * 1.3, n, 1);
+      li.appendChild(el('span', 'mn', W.LABEL[m]));
+      var bar = el('span', 'mbar'), zone = el('i', 'zone'), fill = el('i', 'fill');
+      zone.style.left = (t[0] / max * 100) + '%'; zone.style.width = ((t[1] - t[0]) / max * 100) + '%';
+      fill.style.width = Math.min(100, n / max * 100) + '%';
+      bar.appendChild(zone); bar.appendChild(fill); li.appendChild(bar);
+      li.appendChild(el('span', 'mc', C.round1(n) + ' / ' + t[0] + '–' + t[1]));
+      ul.appendChild(li);
+    });
+    var un = $('mmUnmapped'); un.textContent = '';
+    var names = Object.keys(ws.unmapped);
+    if (!names.length) return;
+    un.appendChild(el('p', 'muted', 'Not counted yet, because the app doesn\'t recognise these. Pick the main muscle for each:'));
+    names.forEach(function (n) {
+      var row = el('div', 'unm'), s = el('select');
+      row.appendChild(el('span', null, n));
+      var o0 = el('option', null, 'Muscle…'); o0.value = ''; s.appendChild(o0);
+      W.MUSCLES.forEach(function (m) { var o = el('option', null, W.LABEL[m]); o.value = m; s.appendChild(o); });
+      s.onchange = function () { if (!s.value) return; settings.exMuscles[C.normName(n)] = { p: [s.value], s: [] }; put(K.settings, settings); renderWeek(); };
+      row.appendChild(s); un.appendChild(row);
+    });
+  }
+  $('mmDone').onclick = function () { mmMode = 'done'; renderWeek(); };
+  $('mmAll').onclick = function () { mmMode = 'all'; renderWeek(); };
+
+  // Goals: where the current estimate sits, what a goal-level set looks like, and machine equivalents from my own ratios.
+  function renderGoals(est) {
+    var box = $('goalList'), today = todayStr(); box.textContent = '';
+    if (!settings.goals.length) box.appendChild(el('p', 'muted', 'No goals yet.'));
+    settings.goals.forEach(function (g, i) {
+      var e = est[g.lift], cur = e ? e.kg : null, card = el('div', 'goal'), h = el('div', 'card-head');
+      h.appendChild(el('b', null, LIFT_NAME[g.lift] + ' ' + g.kg + ' kg' + (g.by ? ' by ' + shortDate(g.by) : '')));
+      var x = el('button', 'del', '×'); x.setAttribute('aria-label', 'Remove goal');
+      x.onclick = function () { if (confirm('Remove this goal?')) { settings.goals.splice(i, 1); put(K.settings, settings); renderWeek(); } };
+      h.appendChild(x); card.appendChild(h);
+      if (cur) {
+        var pct = Math.min(100, cur / g.kg * 100), bar = el('div', 'gbar'), f = el('i');
+        f.style.width = pct + '%'; bar.appendChild(f); card.appendChild(bar);
+        var gap = C.round1(g.kg - cur), line = 'Now about ' + cur + ' kg (' + Math.round(pct) + '%)' + (gap > 0 ? ', ' + gap + ' kg to go' : ': goal reached 🎉');
+        if (g.by && gap > 0) { var wks = C.daysBetween(today, g.by) / 7; line += wks > 0 ? ' · ' + C.round1(gap / wks) + ' kg a week over ' + Math.round(wks) + ' weeks' : ' · the date has passed'; }
+        card.appendChild(el('p', 'muted', line));
+      }
+      card.appendChild(el('p', 'gl', 'Sets worth a ' + g.kg + ' kg max (at RPE 8):'));
+      var chips = el('div', 'chips');
+      W.onTrackSets(g.kg, 8).forEach(function (t) { chips.appendChild(el('span', 'chip k', t.kg + ' × ' + t.reps)); });
+      card.appendChild(chips);
+      if (cur && g.kg > cur) {
+        var next = Math.min(g.kg, cur + 2.5), c2 = el('div', 'chips');
+        W.onTrackSets(next, 8).filter(function (t) { return t.reps >= 3; }).forEach(function (t) { c2.appendChild(el('span', 'chip', t.kg + ' × ' + t.reps)); });
+        card.appendChild(el('p', 'gl', 'Next step, a ' + C.round1(next) + ' kg max (RPE 8):')); card.appendChild(c2);
+      }
+      var vr = W.variantRatios(sets, g.lift, today, settings.exMuscles).slice(0, 3);
+      if (vr.length) {
+        card.appendChild(el('p', 'gl', 'On your machines and other lifts for the same muscle:'));
+        var ul = el('ul', 'vr');
+        vr.forEach(function (v) {
+          var li = el('li');
+          if (v.ratio) {
+            var eq = g.kg * v.ratio, k8 = round25(eq * C.rpePercent(8, 8) / 100), k12 = round25(eq * C.rpePercent(12, 8) / 100);
+            li.textContent = v.name + ': your max here is about ' + Math.round(v.ratio * 100) + '% of your ' + LIFT_NAME[g.lift].toLowerCase() + ', so ' + g.kg + ' kg ≈ ' +
+              k8 + ' × 8 or ' + k12 + ' × 12 at RPE 8. Rough guide (' + v.pairs + ' sessions compared).';
+          } else li.textContent = v.name + ': not enough data yet. It needs 2+ sessions within 3 weeks of a barbell ' + LIFT_NAME[g.lift].toLowerCase() + ' session with a logged weight (' + v.pairs + ' so far).';
+          ul.appendChild(li);
+        });
+        card.appendChild(ul);
+      }
+      box.appendChild(card);
+    });
+  }
+  $('gSave').onclick = function () {
+    var kg = num($('gKg').value); if (!kg) { $('gKg').focus(); return; }
+    settings.goals.push({ lift: $('gLift').value, kg: kg, by: $('gBy').value || '' }); put(K.settings, settings);
+    $('gKg').value = ''; $('gBy').value = ''; $('goalAdd').open = false; renderWeek();
+  };
+
+  // Plan the week (or one day): read any new log first, then the AI writes the days, loads checked by the same guardrail.
+  function runWeekPlan(dates, mode) {
+    if (busy || !dates.length) return;
+    showErr('wkErr', 'wkErrText', '');
+    if (!getKey()) { showErr('wkErr', 'wkErrText', 'No API key yet. Add one in Data → AI coach.'); return; }
+    if (navigator.onLine === false) { showErr('wkErr', 'wkErrText', G.friendlyError(0, null, true)); return; }
+    busy = true; $('wkPlanBtn').disabled = true;
+    var today = todayStr(), ws = wkStart, ask = $('wkAsk').value.trim();
+    status('wkStatus', 'Reading your log…');
+    parsePending().then(function (parsed) {
+      if (parsed.length) renderParsed(parsed);
+      status('wkStatus', mode === 'day' ? 'Planning ' + W.DOW[W.dow(dates[0])] + '…' : 'Planning ' + dates.length + ' days…');
+      return G.callClaude(fetch.bind(window), getKey(), G.weekRequest(coachState(), today, ws, dates, { model: settings.model, mode: mode, request: ask })).then(function (r) {
+        if (!r.ok) throw new Error(r.error);
+        var v = G.validateWeek(r.json, dates);
+        if (!v.ok) throw new Error('The plan came back empty. Try again.');
+        var wk = coach.weeks[ws] || (coach.weeks[ws] = { days: {} }), now = new Date().toISOString();
+        wk.days = wk.days || {};
+        Object.keys(v.days).forEach(function (d) { wk.days[d] = { focus: v.days[d].focus, lines: G.clampPlan(v.days[d].lines, sets, d), created: now }; });
+        wk.created = now; wk.model = r.model || settings.model;
+        if (mode !== 'day' || v.note) wk.note = v.note;
+        var keys = Object.keys(coach.weeks).sort(); while (keys.length > 26) delete coach.weeks[keys.shift()];
+        saveCoach();
+        $('wkAsk').value = '';
+        if (navigator.vibrate) navigator.vibrate(30);
+      });
+    }).catch(function (e) { showErr('wkErr', 'wkErrText', e && e.message ? e.message : String(e)); })
+      .then(function () { busy = false; $('wkPlanBtn').disabled = false; status('wkStatus', ''); status('planStatus', ''); renderWeek(); });
+  }
+  $('wkPlanBtn').onclick = function () { runWeekPlan(W.datesToPlan(wkStart, todayStr(), settings.trainDays, sets), 'week'); };
+  $('wkPrev').onclick = function () { wkStart = C.addDays(wkStart, -7); renderWeek(); };
+  $('wkNext').onclick = function () { wkStart = C.addDays(wkStart, 7); renderWeek(); };
+
+  // Settings: training days
+  function renderTrainDays() {
+    var box = $('trainDays'); box.textContent = '';
+    [1, 2, 3, 4, 5, 6, 0].forEach(function (d) {
+      var on = settings.trainDays.indexOf(d) >= 0, b = el('button', 'dayb' + (on ? ' on' : ''), W.DOW[d]);
+      b.type = 'button'; b.setAttribute('aria-pressed', on);
+      b.onclick = function () {
+        settings.trainDays = on ? settings.trainDays.filter(function (x) { return x !== d; }) : settings.trainDays.concat([d]);
+        put(K.settings, settings); renderTrainDays();
+      };
+      box.appendChild(b);
+    });
+  }
 
   // ---------- BLOCK (zoom-out chat) ----------
   function renderBlock() {
@@ -1005,6 +1396,7 @@
     $('blockStart').value = activeBlock().start;
     $('s1rmSquat').value = settings.oneRM.squat || ''; $('s1rmBench').value = settings.oneRM.bench || ''; $('s1rmDead').value = settings.oneRM.deadlift || '';
     $('theme').value = settings.theme || 'light';
+    renderTrainDays();
     $('sAge').value = settings.hr.age || ''; $('sRestHr').value = settings.hr.restHr || ''; $('sMaxHr').value = settings.hr.maxHr || '';
     renderAi(); renderSync();
   }
@@ -1082,6 +1474,7 @@
     var nl = 0; Object.keys(data.freelog || {}).forEach(function (d) { if (!freelog[d] && data.freelog[d]) { freelog[d] = data.freelog[d]; nl++; } }); put(K.freelog, freelog);
     var dc = data.coach || {}, np = 0;
     Object.keys(dc.plans || {}).forEach(function (d) { if (!coach.plans[d]) { coach.plans[d] = dc.plans[d]; np++; } });
+    Object.keys(dc.weeks || {}).forEach(function (w) { if (!coach.weeks[w]) coach.weeks[w] = dc.weeks[w]; });
     if (!coach.about && dc.about) coach.about = dc.about;
     if (!coach.block && dc.block) coach.block = dc.block;
     if (!coach.chat.length && Array.isArray(dc.chat)) coach.chat = dc.chat;
