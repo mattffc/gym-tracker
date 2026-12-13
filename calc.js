@@ -75,7 +75,83 @@
     return best;
   }
 
-  function normName(n) { return String(n || '').trim().toLowerCase().replace(/\s+/g, ' '); }
+  // ---- exercise names (13.12.26) ----
+  // The same exercise gets written many ways ("Leg curls", "leg curl", "Machine chest press", "bench mach"). canonName
+  // maps them to one name so charts, PBs and history group correctly, and keeps the bench variants (barbell / dumbbell /
+  // machine / Smith) apart. normName (the grouping key everywhere) is the lower-cased canonical name.
+  var EQUIP = [['dumbbell', /\b(db|dbs|dumbbells?)\b/], ['smith', /\bsmith\b/], ['machine', /\b(machine|mach|hammer strength|plate.?loaded|lever|selectori[sz]ed)\b/],
+    ['cable', /\bcables?\b/], ['barbell', /\b(barbell|bb|bar)\b/]];
+  function equipOf(name) {
+    var n = String(name || '').toLowerCase();
+    for (var i = 0; i < EQUIP.length; i++) if (EQUIP[i][1].test(n)) return EQUIP[i][0];
+    return null;
+  }
+  var PLURAL = { curls: 'curl', raises: 'raise', extensions: 'extension', exts: 'ext', rows: 'row', presses: 'press', pulldowns: 'pulldown',
+    flyes: 'fly', flies: 'fly', flys: 'fly', dips: 'dip', squats: 'squat', lunges: 'lunge', deadlifts: 'deadlift', shrugs: 'shrug',
+    pushdowns: 'pushdown', crunches: 'crunch', kickbacks: 'kickback', thrusts: 'thrust', pullovers: 'pullover', pulls: 'pull' };
+  // Machines by nature: "(machine)" adds nothing to these names.
+  var INHERENT_MACHINE = /\bleg (press|curl|extension)\b|\bpec deck\b|\bpulldown\b|\bhack squat\b|\bpendulum\b|\b(ad|ab)ductor\b|\bbelt squat\b/;
+  function cap1(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+  var canonCache = {};
+  function canonName(name) {
+    var raw = String(name == null ? '' : name).trim().replace(/\s+/g, ' ');
+    if (!raw) return raw;
+    if (canonCache[raw] != null) return canonCache[raw];
+    var out = canonOf(raw);
+    canonCache[raw] = out;
+    return out;
+  }
+  function canonOf(raw) {
+    var n = raw.toLowerCase();
+    // Machine settings in brackets ("(pos 2)", "(seat 4)") are not a different exercise.
+    n = n.replace(/\s*\((?:[^)]*\b(?:pos|position|seat|setting|notch|hole)\b\.? ?\d+[^)]*)\)/g, '').trim();
+    var paren = [], eqInParen = null;
+    n = n.replace(/\(([^)]*)\)/g, function (m, inner) {
+      var t = inner.trim(), e = equipOf(t);
+      if (e && !t.replace(EQUIP.filter(function (x) { return x[0] === e; })[0][1], '').trim()) { if (e !== 'barbell') eqInParen = e; return ' '; } // barbell is the default
+      if (t) paren.push(t);
+      return ' ';
+    }).replace(/[,]/g, ' ').replace(/\s+/g, ' ').trim();
+    n = n.split(' ').map(function (w) { return PLURAL[w] || w; }).join(' ').replace(/\bpull ?downs?\b/g, 'pulldown').replace(/\bpush ?downs?\b/g, 'pushdown');
+    var eq = eqInParen || equipOf(n), suffix = paren.length ? ' (' + paren.join(', ') + ')' : '';
+    function rest(words) { // words left over once the family words are taken out
+      return n.replace(words, ' ').replace(/\s+/g, ' ').trim();
+    }
+    // Flat bench family: barbell, dumbbell, machine (chest press), Smith.
+    var benchish = /\bbench\b|\bchest press\b|\bpress mach\b|\bmachine (chest )?press\b|\b(db|dumbbells?) press\b/.test(n);
+    var notFlat = /\b(incline|decline|close|grip|floor|leg|shoulder|overhead|ohp|military|jm|board|spoto|larsen|cable|band|banded|tempo|paused|pause|pin|wide|narrow|reverse|feet|1 ?arm|single|one)\b/.test(n);
+    if (/\bincline\b/.test(n) && /\b(bench|press)\b/.test(n) && !/\b(close|grip|cable|fly)\b/.test(n)) {
+      if (rest(/\b(incline|bench|press|chest|db|dbs|dumbbells?|machine|mach|smith|barbell|bb|bar|hammer strength|plate.?loaded|lever)\b/g)) return raw.replace(/\s+/g, ' ');
+      if (eq === 'dumbbell') return 'Incline DB Press' + suffix;
+      if (eq === 'machine' || /chest press/.test(n)) return 'Incline Chest Press (machine)' + suffix;
+      if (eq === 'smith') return 'Incline Smith Press' + suffix;
+      return 'Incline Bench Press' + suffix;
+    }
+    if (benchish && !notFlat && eq !== 'cable') {
+      if (rest(/\b(bench|press|chest|flat|db|dbs|dumbbells?|machine|mach|smith|barbell|bb|bar|hammer strength|plate.?loaded|lever|selectori[sz]ed|the)\b/g)) return raw.replace(/\s+/g, ' ');
+      if (eq === 'dumbbell') return 'DB Bench Press' + suffix;
+      if (eq === 'machine' || (/\bchest press\b/.test(n) && eq !== 'barbell')) return 'Chest Press (machine)' + suffix;
+      if (eq === 'smith') return 'Smith Bench Press' + suffix;
+      return 'Bench Press' + suffix;
+    }
+    // Leg curl family: plain / seated / lying.
+    if (/\b(leg|hamstring|ham) ?curl\b/.test(n) && !rest(/\b(leg|hamstring|ham|curl|machine|mach|seated|sitting|lying|prone)\b/g)) {
+      return (/\b(seated|sitting)\b/.test(n) ? 'Seated Leg Curl' : /\b(lying|prone)\b/.test(n) ? 'Lying Leg Curl' : 'Leg Curl') + suffix;
+    }
+    if (/\b(leg|quad) ?ext(ension)?\b/.test(n) && !rest(/\b(leg|quad|ext|extension|machine|mach|seated)\b/g)) return 'Leg Extension' + suffix;
+    // Anything else: "Machine curl" / "Curl machine" -> "Curl (machine)"; inherent machines lose the word.
+    var changed = n !== raw.toLowerCase().replace(/\s+/g, ' ');
+    if (/\b(machine|mach)\b/.test(n)) {
+      var base = n.replace(/\b(machine|mach)\b/g, ' ').replace(/\s+/g, ' ').trim();
+      if (base) return cap1(base) + (INHERENT_MACHINE.test(base) ? '' : ' (machine)') + suffix;
+    }
+    if (eqInParen === 'machine' && INHERENT_MACHINE.test(n)) return cap1(n) + suffix;
+    return changed || eqInParen ? cap1(n) + (eqInParen && !(eqInParen === 'machine' && INHERENT_MACHINE.test(n)) ? ' (' + eqInParen + ')' : '') + suffix : raw;
+  }
+  function normName(n) { return canonName(n).toLowerCase(); }
+  // Looser key for "similar" history: drops seated / lying / standing, so a plan line "Seated Leg Curl" can still
+  // show what was logged as "Leg Curl" when nothing exists under the exact name.
+  function familyKey(n) { return normName(n).replace(/\b(seated|sitting|lying|prone|standing)\b/g, ' ').replace(/\s+/g, ' ').trim(); }
 
   // History for one exercise, oldest first: [{date, best, volume, sets, pr}]
   function exerciseHistory(workouts, name, method) {
@@ -309,7 +385,7 @@
   var api = { cardioSpeed: cardioSpeed, acsmVo2: acsmVo2, hrMax: hrMax, vo2maxEstimate: vo2maxEstimate,
     epley: epley, brzycki: brzycki, rpePercent: rpePercent, rpeE1rm: rpeE1rm, e1rm: e1rm,
     sessionVolume: sessionVolume, sessionBest: sessionBest, exerciseHistory: exerciseHistory,
-    plateau: plateau, suggestNext: suggestNext, normName: normName, daysBetween: daysBetween, round1: round1,
+    plateau: plateau, suggestNext: suggestNext, normName: normName, canonName: canonName, equipOf: equipOf, familyKey: familyKey, daysBetween: daysBetween, round1: round1,
     addDays: addDays, mondayOf: mondayOf, liftCat: liftCat, isMain: isMain, MAIN: MAIN, parseRange: parseRange,
     mean: mean, weeklyStats: weeklyStats, bestE1rmBetween: bestE1rmBetween, signals: signals };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

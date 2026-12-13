@@ -54,8 +54,8 @@
   ];
   // {p: [...], s: [...]} or null when the exercise isn't recognised. overrides: {normName: {p, s}} set by me in the app.
   function musclesFor(name, overrides) {
-    var k = C.normName(name);
-    if (overrides && overrides[k]) return overrides[k];
+    var k = C.normName(name), old = String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (overrides && (overrides[k] || overrides[old])) return overrides[k] || overrides[old]; // keys saved before 13.12.26 used the raw name
     for (var i = 0; i < LIB.length; i++) if (LIB[i][0].test(k)) return { p: LIB[i][1], s: LIB[i][2] };
     return null;
   }
@@ -118,8 +118,13 @@
     });
   }
   // PB info for one exercise before a date (exclusive; null = all time): {best, heavy, last, repBest(reps)}
-  function prFor(sets, name, before) {
+  // gym (optional): for machine exercises, only sets at that gym when there are any (machines differ between gyms).
+  function prFor(sets, name, before, gym) {
     var k = C.normName(name), list = (sets || []).filter(function (s) { return C.normName(s.ex) === k && (!before || s.date < before) && num(s.kg) >= 0 && num(s.reps) > 0; });
+    if (gym && isMachine(name)) {
+      var here = list.filter(function (s) { return gymKey(s.gym) === gymKey(gym); });
+      if (here.length) list = here;
+    }
     if (!list.length) return null;
     var rows = prTable(list);
     var r = rows[0], sorted = list.slice().sort(byDate), lastDate = sorted[sorted.length - 1].date;
@@ -272,7 +277,129 @@
     return f && !g ? 'flat' : g && !f ? 'good' : g && f ? 'mixed' : null;
   }
 
-  var api = { MUSCLES: MUSCLES, LABEL: LABEL, TARGETS: TARGETS, LIB: LIB, musclesFor: musclesFor, workingSets: workingSets,
+  // ---------- gyms (13.12.26) ----------
+  // Machines (and treadmills) are calibrated differently in each gym, so machine work is only compared within one gym.
+  function gymKey(g) { return String(g == null ? '' : g).trim().toLowerCase().replace(/\s+/g, ' '); }
+  var MACHINE_RE = /\(machine\)|\bmachine\b|\bcable\b|\bsmith\b|\bleg (press|curl|extension)\b|\bpec deck\b|\bpulldown\b|\bhack squat\b|\bpendulum\b|\b(ad|ab)ductor\b|\bbelt squat\b|\bseated row\b|\bchest press\b|\bassisted\b/;
+  function isMachine(name) { var n = C.normName(name), e = C.equipOf(n); return MACHINE_RE.test(n) || e === 'machine' || e === 'cable' || e === 'smith'; }
+  var CARDIO_MACHINE_RE = /treadmill|bike|cycle|rower|rowing|stair|elliptical|cross.?trainer|ski.?erg|assault/i;
+  function isCardioMachine(type) { return CARDIO_MACHINE_RE.test(String(type || '')) && !/outdoor/i.test(String(type || '')); }
+
+  // ---------- one exercise, session by session (the 📈 pop-up) ----------
+  // Rows oldest first: {date, gym, sets, e1rm, top (set behind the e1RM), heavy (heaviest set), bestReps, n, volume, rpe, pr}.
+  // Sessions logged without a weight (kg 0 or missing) get e1rm null and are charted by reps instead.
+  // opts.gym: only sessions at that gym ('' = gym not noted). When nothing is logged under the exact name, falls back to
+  // similar names (C.familyKey: "Seated Leg Curl" finds "Leg Curl") and says so (family: true).
+  function sessions(sets, name, opts) {
+    opts = opts || {};
+    var k = C.normName(name), family = false;
+    var all = (sets || []).filter(function (s) { return s && s.date && num(s.reps) > 0 && C.normName(s.ex) === k; });
+    if (!all.length) {
+      var fk = C.familyKey(name);
+      all = (sets || []).filter(function (s) { return s && s.date && num(s.reps) > 0 && C.familyKey(s.ex) === fk; });
+      family = all.length > 0;
+    }
+    var names = {}; all.forEach(function (s) { names[C.canonName(s.ex)] = 1; });
+    var gyms = {}; all.forEach(function (s) { gyms[gymKey(s.gym)] = s.gym ? String(s.gym).trim() : ''; });
+    var list = opts.gym != null ? all.filter(function (s) { return gymKey(s.gym) === gymKey(opts.gym); }) : all;
+    var byD = {};
+    list.slice().sort(byDate).forEach(function (s) { (byD[s.date] || (byD[s.date] = [])).push(s); });
+    var max = -Infinity;
+    var rows = Object.keys(byD).sort().map(function (d) {
+      var ss = byD[d], best = null, top = null, heavy = null, bestReps = 0, vol = 0, rp = [];
+      ss.forEach(function (s) {
+        var kg = num(s.kg) || 0, r = num(s.reps), v = kg > 0 ? e1(s) : null;
+        if (v != null && (best == null || v > best)) { best = v; top = s; }
+        if (kg > 0 && (!heavy || kg > num(heavy.kg) || (kg === num(heavy.kg) && r > num(heavy.reps)))) heavy = s;
+        if (r > bestReps) bestReps = r;
+        vol += kg * r; if (num(s.rpe) != null) rp.push(num(s.rpe));
+      });
+      var row = { date: d, gym: ss[0].gym || '', sets: ss, e1rm: best, top: top, heavy: heavy, bestReps: bestReps,
+        n: workingSets(ss).length, volume: vol, rpe: rp.length ? C.mean(rp) : null, pr: false };
+      if (best != null && best > max + 1e-9) { row.pr = true; max = best; }
+      return row;
+    });
+    return { rows: rows, family: family, names: Object.keys(names), gyms: gyms, machine: isMachine(name) };
+  }
+
+  // ---------- bench: barbell, dumbbell or machine, from the weight (13.12.26) ----------
+  // When I just write "bench 80 for 8", the log doesn't say which bench. The app guesses from the weight, per session,
+  // using the session's top set (so warm-ups follow it), and shows the guess so I can correct it:
+  //  1. My own levels: for each variant with 2+ sessions I named explicitly (or corrected), the median of those sessions'
+  //     best est. 1RM. If this session's best est. 1RM is within 20% of one of them, the nearest one wins.
+  //  2. Otherwise a fixed rule on the top set: 40 kg or less = dumbbells (per hand); over 40 and under 60 kg for 10+ reps =
+  //     the machine; anything else = barbell.
+  var BENCH_VARIANTS = { barbell: 'Bench Press', dumbbell: 'DB Bench Press', machine: 'Chest Press (machine)' };
+  var VARIANT_LABEL = { barbell: 'barbell', dumbbell: 'dumbbells', machine: 'machine' };
+  function variantOfName(name) {
+    var n = C.normName(name);
+    for (var v in BENCH_VARIANTS) if (C.normName(BENCH_VARIANTS[v]) === n) return v;
+    return null;
+  }
+  function isAmbiguousBench(s) {
+    if (!s || s.exUser || s.k || (s.src !== 'log' && s.src !== 'note')) return false;
+    var raw = s.exRaw || s.ex;
+    if (C.normName(raw) !== 'bench press') return false;
+    if (s.equip && s.equip !== 'unstated') return false;
+    return !C.equipOf(raw);
+  }
+  function median(a) { a = a.slice().sort(function (x, y) { return x - y; }); return a.length ? a[Math.floor((a.length - 1) / 2)] : null; }
+  function benchRefs(sets) {
+    var per = {};
+    (sets || []).forEach(function (s) {
+      if (!s || isAmbiguousBench(s) || s.guess || !(num(s.kg) > 0)) return;
+      var v = variantOfName(s.ex); if (!v) return;
+      var e = e1(s); if (e == null) return;
+      var d = per[v] || (per[v] = {}); if (!(d[s.date] >= e)) d[s.date] = e;
+    });
+    var out = {};
+    Object.keys(per).forEach(function (v) { var vals = Object.keys(per[v]).map(function (d) { return per[v][d]; }); if (vals.length >= 2) out[v] = { kg: median(vals), n: vals.length }; });
+    return out;
+  }
+  // top: {kg, reps, rpe}; refs from benchRefs. Returns {v: 'barbell'|'dumbbell'|'machine', why}
+  function guessBench(top, refs) {
+    var kg = num(top.kg) || 0, reps = num(top.reps) || 0, e = kg > 0 ? e1(top) : null, best = null;
+    if (e != null) Object.keys(refs || {}).forEach(function (v) {
+      var d = Math.abs(Math.log(e / refs[v].kg)); if (!best || d < best.d) best = { v: v, d: d, ref: refs[v].kg };
+    });
+    if (best && best.d <= Math.log(1.2)) return { v: best.v, why: 'closest to your usual ' + VARIANT_LABEL[best.v] + ' level (about ' + Math.round(best.ref) + ' kg est. 1RM)' };
+    if (kg > 0 && kg <= 40) return { v: 'dumbbell', why: kg + ' kg: 40 kg or less reads as dumbbells (per hand)' };
+    if (kg > 40 && kg < 60 && reps >= 10) return { v: 'machine', why: kg + ' kg × ' + reps + ': 40–60 kg for 10+ reps reads as the machine' };
+    return { v: 'barbell', why: kg > 0 ? kg + ' kg × ' + reps + ' reads as barbell' : 'no weight logged, left as barbell' };
+  }
+  // Tidies names on logged sets (canonical names, original kept in exRaw) and (re)guesses the bench variant where I
+  // didn't say it. Never touches Sheet sets (s.k) or sets I corrected (s.exUser). Mutates; returns how many sets changed.
+  function resolveVariants(sets) {
+    var changed = 0;
+    (sets || []).forEach(function (s) {
+      if (!s || !s.ex || s.k || s.exUser || isAmbiguousBench(s)) return;
+      var raw = s.exRaw || s.ex, name = C.canonName(raw);
+      if (C.normName(raw) === 'bench press' && (s.equip === 'dumbbell' || s.equip === 'machine' || s.equip === 'smith')) name = s.equip === 'smith' ? 'Smith Bench Press' : BENCH_VARIANTS[s.equip];
+      if (s.guess) { delete s.guess; changed++; }
+      if (s.ex !== name) { if (!s.exRaw) s.exRaw = s.ex; s.ex = name; changed++; }
+    });
+    var refs = benchRefs(sets), groups = {};
+    (sets || []).forEach(function (s) { if (isAmbiguousBench(s)) (groups[s.date] || (groups[s.date] = [])).push(s); });
+    Object.keys(groups).forEach(function (d) {
+      var g = groups[d], top = null, tv = -1;
+      g.forEach(function (s) { var v = num(s.kg) > 0 ? e1(s) : null; if (v != null && v > tv) { tv = v; top = s; } });
+      var guess = guessBench(top || g[0], refs), name = BENCH_VARIANTS[guess.v];
+      g.forEach(function (s) {
+        if (s.ex !== name || !s.guess || s.guess.v !== guess.v || s.guess.why !== guess.why) changed++;
+        if (!s.exRaw) s.exRaw = s.ex;
+        s.ex = name; s.guess = guess;
+      });
+    });
+    return changed;
+  }
+  // I picked the variant myself: applies to the given sets, and they stop being guessed.
+  function setVariant(list, v) {
+    (list || []).forEach(function (s) { if (!s.exRaw) s.exRaw = s.ex; s.ex = BENCH_VARIANTS[v]; s.exUser = true; delete s.guess; });
+  }
+
+  var api = { MUSCLES: MUSCLES, gymKey: gymKey, isMachine: isMachine, isCardioMachine: isCardioMachine, sessions: sessions,
+    BENCH_VARIANTS: BENCH_VARIANTS, VARIANT_LABEL: VARIANT_LABEL, variantOfName: variantOfName, isAmbiguousBench: isAmbiguousBench,
+    benchRefs: benchRefs, guessBench: guessBench, resolveVariants: resolveVariants, setVariant: setVariant, LABEL: LABEL, TARGETS: TARGETS, LIB: LIB, musclesFor: musclesFor, workingSets: workingSets,
     countSets: countSets, countLines: countLines, band: band, prTable: prTable, prFor: prFor, liftEstimate: liftEstimate,
     estimates: estimates, onTrackSets: onTrackSets, variantRatios: variantRatios, DOW: DOW, dow: dow, weekDates: weekDates,
     isTrainDay: isTrainDay, weekStatus: weekStatus, datesToPlan: datesToPlan, feelOf: feelOf, FEEL_GOOD: FEEL_GOOD, FEEL_FLAT: FEEL_FLAT,

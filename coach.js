@@ -148,7 +148,7 @@
     }).join('; ');
   }
   function cardioLine(c, hr) {
-    var b = [c.type || 'cardio'], sp = C.cardioSpeed(c), v = vo2Of(c, hr);
+    var b = [(c.type || 'cardio') + (c.where ? ' at ' + clip(c.where, 40) : '')], sp = C.cardioSpeed(c), v = vo2Of(c, hr);
     if (c.min) b.push(c.min + ' min'); if (c.km) b.push(c.km + ' km'); if (sp) b.push(r1(sp) + ' km/h');
     if (c.incline != null) b.push(c.incline + '%'); if (c.hr) b.push('HR ' + c.hr + (c.hrMax ? '/' + c.hrMax : ''));
     if (c.rpe) b.push('RPE ' + c.rpe); if (v) b.push('VO2est ' + v); if (c.garmin) b.push('Garmin VO2 ' + c.garmin);
@@ -269,17 +269,18 @@
 
     // Last 14 days raw, newest first
     var days = {};
-    function day(d) { return days[d] || (days[d] = { sets: {}, order: [], cardio: [], well: null, log: null }); }
+    function day(d) { return days[d] || (days[d] = { sets: {}, order: [], cardio: [], well: null, log: null, gym: (fl[d] && fl[d].gym) || '' }); }
     sets.filter(function (s) { return s.date >= from && s.date <= today; }).slice().sort(byDate).forEach(function (s) {
       var d = day(s.date), k = C.normName(s.ex);
       if (!d.sets[k]) { d.sets[k] = { name: s.ex, list: [] }; d.order.push(k); }
       d.sets[k].list.push(s);
+      if (!d.gym && s.gym) d.gym = s.gym;
     });
     cardio.filter(function (c) { return c.date >= from && c.date <= today; }).forEach(function (c) { day(c.date).cardio.push(c); });
     Object.keys(well).forEach(function (d) { if (d >= from && d <= today) day(d).well = well[d]; });
     Object.keys(fl).forEach(function (d) { if (d >= from && d <= today && fl[d] && String(fl[d].text || '').trim()) day(d).log = fl[d].text; });
     var raw = Object.keys(days).sort().reverse().map(function (d) {
-      var x = days[d], lines = [d + ':'];
+      var x = days[d], lines = [d + (x.gym ? ' (at ' + clip(x.gym, 40) + ')' : '') + ':'];
       x.order.forEach(function (k) { lines.push('  ' + x.sets[k].name + ' ' + setsLine(x.sets[k].list)); });
       x.cardio.forEach(function (c) { lines.push('  Cardio: ' + cardioLine(c, hr)); });
       if (x.well) {
@@ -373,11 +374,14 @@
     note: { type: 'string' }
   });
 
+  var EQUIPMENT = ['barbell', 'dumbbell', 'machine', 'smith', 'cable', 'bodyweight', 'other', 'unstated'];
   var PARSE_SCHEMA = strictObj({
     days: { type: 'array', items: strictObj({
       date: { type: 'string' },
+      gym: STR_OR_NULL,
       lifts: { type: 'array', items: strictObj({
         exercise: { type: 'string' }, sets: { type: 'integer' }, reps: { type: 'integer' }, kg: { type: 'number' }, rpe: NUM_OR_NULL,
+        equipment: { type: 'string', enum: EQUIPMENT },
         feel: { type: 'string', enum: ['good', 'flat', 'none'] }, feel_note: STR_OR_NULL }) },
       cardio: { type: 'array', items: strictObj({
         type: { type: 'string' }, minutes: { type: 'number' }, km: NUM_OR_NULL, speed_kmh: NUM_OR_NULL, incline_pct: NUM_OR_NULL,
@@ -404,7 +408,9 @@
     'Use the exact names "Squat", "Bench Press", "Deadlift" for the competition lifts; variants start with the lift name, e.g. "Bench Press (paused)". ' +
     'Reuse the exercise names already in my history where they match. All numbers under METRICS are computed by the app: use them, never redo the maths yourself. ' +
     'TRAINING NOTES and "My log" lines are my own shorthand for sessions I actually did (e.g. "bench mach, 50kg 20 reps" = chest press machine 50 kg × 20): count them as real training history alongside the logged sets. ' +
-    'Muscle soreness, a pump or "really felt it" means an exercise worked the muscle well: keep it and favour it. "Didn\'t feel much" means it is not working for me: swap it for another exercise for that muscle, or change the rep range (see HOW EXERCISES FELT). Soreness is only a pain issue when it is in a joint, a tendon or my back.';
+    'Muscle soreness, a pump or "really felt it" means an exercise worked the muscle well: keep it and favour it. "Didn\'t feel much" means it is not working for me: swap it for another exercise for that muscle, or change the rep range (see HOW EXERCISES FELT). Soreness is only a pain issue when it is in a joint, a tendon or my back. ' +
+    'I train at more than one gym ("at <gym>" in the history): machines, cables and treadmills are calibrated differently in each, so compare machine weights and treadmill speeds only within the same gym; barbell and dumbbell loads are comparable everywhere. ' +
+    '"Bench Press" means the barbell bench; "DB Bench Press" (dumbbells, kg per hand) and "Chest Press (machine)" are separate exercises with their own loads.';
 
   function base(model, system, messages, schema, maxTokens, effort) {
     return { model: model || DEFAULT_MODEL, max_tokens: maxTokens || 8000, system: system, messages: messages,
@@ -492,13 +498,17 @@
     opts = opts || {};
     var sys = 'You turn a lifter\'s free-text training notes into structured records. Record only what was actually done, never plans or intentions. ' +
       'One lifts entry per distinct weight×reps group: "3x5 @100" is {sets:3, reps:5, kg:100}; "100x5, 100x5, 95x6" is {sets:2,reps:5,kg:100} + {sets:1,reps:6,kg:95}. ' +
-      'kg is the load (0 for bodyweight; for dumbbells use the per-hand weight and say so in the exercise name only if I did). rpe only if stated (or "@8"), else null. Convert lb to kg. ' +
+      'kg is the load (0 for bodyweight or when I gave no weight; for dumbbells use the per-hand weight). rpe only if stated (or "@8"), else null. Convert lb to kg. ' +
+      'equipment: what I said or what the name makes certain ("leg press" = machine, "DB" = dumbbell, "barbell"/"BB" = barbell); "unstated" when I just wrote e.g. "bench" without saying barbell, dumbbell or machine. ' +
+      'Bench naming: "Bench Press" (barbell, or unstated: the app works out which one from the weight), "DB Bench Press", "Chest Press (machine)" (also "bench mach", "chest press"), "Smith Bench Press". ' +
+      'gym: the gym or place if I named it for that day (e.g. "at Basic-Fit", "hotel gym"), else null. ' +
       'Use the exact names "Squat", "Bench Press", "Deadlift" for the competition lifts and reuse these existing names where they match: ' + (known || []).slice(0, 80).join(', ') + '. ' +
       'Cardio: type (e.g. "Treadmill run", "Treadmill walk (incline)", "Outdoor run", "Bike", "Rower", "Stairs"), minutes, and km, speed_kmh, incline_pct, avg_hr, max_hr, rpe when stated (else null); put anything else (speed changes, HR drift) in note. ' +
       'checkin: sleep hours, stress /10, bodyweight kg and any pain/soreness remark as note, if mentioned, else null. ' +
       'feel: "good" if I said the exercise worked the muscle well (pump, great soreness, really felt it), "flat" if I said I didn\'t feel it or felt nothing, else "none"; feel_note: my words about it (short), else null. ' +
       'Anything you could not interpret goes in unclear. Return one entry in days per input date, using that date.';
-    var user = logs.map(function (l) { return 'DATE ' + l.date + ':\n' + l.text; }).join('\n\n');
+    if (logs.some(function (l) { return l.already; })) sys += ' Some dates list ALREADY LOGGED sets: those are already in my records, so do NOT return them again; only return training the text adds.';
+    var user = logs.map(function (l) { return 'DATE ' + l.date + ':\n' + l.text + (l.already ? '\nALREADY LOGGED (do not repeat): ' + l.already : ''); }).join('\n\n');
     return base(opts.model, sys, [{ role: 'user', content: user }], PARSE_SCHEMA, 8000, 'low');
   }
 
@@ -536,14 +546,16 @@
     obj.days.forEach(function (d, i) {
       if (!d || !isDate(d.date)) { errors.push('day ' + (i + 1) + ': bad date'); return; }
       if (dates && !allowed[d.date]) { errors.push('day ' + d.date + ' was not in the request'); return; }
-      var out = { date: d.date, sets: [], cardio: [], checkin: null, unclear: [] };
+      var out = { date: d.date, gym: clip(d.gym, 40) || null, sets: [], cardio: [], checkin: null, unclear: [] };
       (Array.isArray(d.lifts) ? d.lifts : []).forEach(function (l) {
         var ex = clip(l && l.exercise, 80), n = Math.round(clampNum(l && l.sets, 1, 20) || 0), reps = Math.round(clampNum(l && l.reps, 1, 100) || 0), kg = clampNum(l && l.kg, 0, 500);
         if (!ex || !n || !reps || kg == null) { errors.push('skipped lift: ' + JSON.stringify(l)); return; }
         var rpe = clampNum(l.rpe, 1, 10); if (rpe != null) rpe = Math.round(rpe * 2) / 2;
         var feel = l.feel === 'good' || l.feel === 'flat' ? l.feel : null, fnote = feel && l.feel_note ? clip(l.feel_note, 120) : null;
+        var equip = EQUIPMENT.indexOf(l.equipment) >= 0 ? l.equipment : null;
         for (var k = 0; k < n; k++) {
           var o = { ex: ex, kg: kg, reps: reps, rpe: rpe };
+          if (equip) o.equip = equip;
           if (feel) { o.feel = feel; if (fnote) o.feelNote = fnote; }
           out.sets.push(o);
         }
@@ -576,7 +588,7 @@
       var ex = clip(l && l.exercise, 80), sets = Math.round(clampNum(l && l.sets, 1, 20) || 0);
       if (!ex || !sets) { errors.push('skipped line: ' + JSON.stringify(l)); return; }
       var kg = l.kg == null ? null : clampNum(l.kg, 0, 500);
-      lines.push({ exercise: ex, sets: sets, reps: clip(l.reps, 20) || '?', kg: kg, reason: clip(l.reason, 160) });
+      lines.push({ exercise: C.canonName(ex), sets: sets, reps: clip(l.reps, 20) || '?', kg: kg, reason: clip(l.reason, 160) });
     });
     var cardio = (Array.isArray(obj.cardio) ? obj.cardio : []).filter(function (c) { return c && c.type; })
       .map(function (c) { return { type: clip(c.type, 60), minutes: clampNum(c.minutes, 1, 600), detail: clip(c.detail, 160), reason: clip(c.reason, 160) }; });
@@ -626,12 +638,15 @@
     day.sets.forEach(function (s) {
       var g = groups[groups.length - 1];
       if (g && g.ex === s.ex && g.kg === s.kg && g.reps === s.reps && g.rpe === s.rpe) g.n++;
-      else groups.push({ ex: s.ex, kg: s.kg, reps: s.reps, rpe: s.rpe, n: 1 });
+      else groups.push({ ex: s.ex, kg: s.kg, reps: s.reps, rpe: s.rpe, n: 1, guess: s.guess || null });
     });
-    var bits = groups.map(function (g) { return g.ex + ' ' + g.n + '×' + g.reps + (g.kg ? ' @ ' + g.kg + ' kg' : '') + (g.rpe != null ? ' RPE ' + g.rpe : ''); });
+    var bits = groups.map(function (g) {
+      return g.ex + ' ' + g.n + '×' + g.reps + (g.kg ? ' @ ' + g.kg + ' kg' : '') + (g.rpe != null ? ' RPE ' + g.rpe : '') +
+        (g.guess ? ' (guessed ' + W.VARIANT_LABEL[g.guess.v] + ' from the weight)' : '');
+    });
     day.cardio.forEach(function (c) { bits.push(c.type + ' ' + c.min + ' min' + (c.speed ? ' ' + c.speed + ' km/h' : '') + (c.incline != null ? ' ' + c.incline + '%' : '') + (c.hr ? ' HR ' + c.hr : '')); });
     if (day.checkin) { var w = day.checkin, b = []; if (w.sleep != null) b.push('sleep ' + w.sleep + ' h'); if (w.stress != null) b.push('stress ' + w.stress); if (w.bw != null) b.push(w.bw + ' kg'); if (w.note) b.push(w.note); if (b.length) bits.push('check-in: ' + b.join(', ')); }
-    var s = bits.length ? 'Logged: ' + bits.join(', ') : 'Logged: nothing recognised';
+    var s = bits.length ? 'Logged' + (day.gym ? ' at ' + day.gym : '') + ': ' + bits.join(', ') : 'Logged: nothing recognised';
     if (day.unclear && day.unclear.length) s += '. Unclear: ' + day.unclear.join('; ');
     return s;
   }
@@ -701,7 +716,7 @@
     validateBlock: validateBlock, planLines: planLines, parseSummary: parseSummary, friendlyError: friendlyError,
     callClaude: callClaude, readMessage: readMessage, buildBackup: buildBackup, maskKey: maskKey,
     PLAN_SCHEMA: PLAN_SCHEMA, PARSE_SCHEMA: PARSE_SCHEMA, BLOCK_SCHEMA: BLOCK_SCHEMA, WEEK_SCHEMA: WEEK_SCHEMA,
-    weekFacts: weekFacts, weekRequest: weekRequest, validateWeek: validateWeek, feelSection: feelSection };
+    weekFacts: weekFacts, EQUIPMENT: EQUIPMENT, weekRequest: weekRequest, validateWeek: validateWeek, feelSection: feelSection };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GymCoach = api;
 })(this);

@@ -40,3 +40,4 @@ require('./test-coach.js');
 require('./test-sync.js');
 require('./test-import.js');
 require('./test-week.js');
+require('./test-ex.js');
