@@ -1,6 +1,19 @@
 # Gym App 2
 
-Last updated: 2026-12-08
+Last updated: 2026-12-13
+
+## Changelog 2026-12-13 (Matt's notes of 11.12.26)
+
+- **Barbell, dumbbell and machine bench are kept apart.** One canonical name per exercise (`calc.js` → `canonName`; `normName`, the grouping key everywhere, now uses it): "bench mach", "Machine chest press" and "Chest press" become **Chest Press (machine)**; "DB bench" becomes **DB Bench Press**; only the barbell lift is **Bench Press**. Machine and DB work no longer feed the bench e1RM, the 1RM guess or bench volume.
+- **"Bench 80 for 8" with no equipment: guessed from the weight** (`week.js` → `resolveVariants` / `guessBench`), once per session from the top set, so warm-ups follow it. Rule: (1) if the session's best est. 1RM is within 20% of your own level for a variant (median of 2+ sessions you named explicitly or corrected), the nearest wins; (2) otherwise 40 kg or less = dumbbells (per hand), over 40 and under 60 kg for 10+ reps = machine, anything else = barbell. The guess shows as "Guessed from the weight: [Barbell ▾]" on the Week tab and in the 📈 pop-up; changing it fixes those sets for good (`exUser`), and they then count as your reference levels. The log parse now records the `equipment` you said, so stated equipment is never guessed. Original names are kept in `exRaw`.
+- **Every logged exercise charts.** Name variants merge ("Leg curls", "leg curl", "Hamstring curl" → Leg Curl; "Leg ext" → Leg Extension; "Machine curl" = "Curl machine"; machine settings like "(pos 2)" dropped). Sets logged without a weight (kg 0) used to vanish from the chart while the plan line said "last 0×12"; they now chart by reps and read "12 reps (no weight)". When nothing is logged under a plan line's exact name, similar names are used and labelled ("Seated Leg Curl" finds "Leg Curl").
+- **Old Sheet notes into history (Data tab).** Accessories that only lived in the Sheet's day notes were visible to the coach but not to charts. "Read old notes into history" runs them through the AI log reader (dated as before, told what's already logged that day so nothing is doubled) and stores them as `src: "note"` sets. Re-runnable; "Remove what it added" undoes it. Not run automatically: it needs the API key and costs a few cents.
+- **📈 pop-up:** two series on one kg axis: est. 1RM (orange, big dot = PB) and the heaviest set actually lifted (blue, dashed). Tap the chart for a session: date, gym, est. 1RM and the set behind it, heaviest set, all sets. Tiles for best est. 1RM and heaviest set (kg × reps, date), plus a **Last 3 times** table (top set, est. 1RM, working sets, volume) and the change over those sessions.
+- **Gym per session.** A **Gym** box next to the log date (and the AI reads "at Basic-Fit" from the text). It's stored on that day's sets (`gym`) and cardio (`where`). Machine exercises (machines, cables, Smith, leg press/curl/extension, pulldown…) are compared within one gym: the pop-up has a gym filter (defaults to your last gym), plan-line PBs for machines use that day's gym (else your last one), PB sheet shows the gym of a machine PB, and the VO2max trend is shown per gym. The coaches see "(at <gym>)" on each day and are told not to compare machine loads or treadmill speeds across gyms.
+- **Sheet tab removed** (hidden; its code and data stay, and imported Sheet notes still reach the coach).
+- **Block chat:** a "What is this?" explainer, and **Clear chat** is now in the card header and uses two taps (the old `confirm()` could be blocked in the installed app, so the button did nothing).
+- Fix: "felt it / didn't feel much" tags from the log weren't being saved onto sets; they are now.
+- Tests: `test-ex.js` (names, bench guessing, gyms, sessions, parse fields). Service worker cache `gymapp2-v4`.
 
 ## Week tab, PBs, muscle map, goals (2026-12-08)
 
