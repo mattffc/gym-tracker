@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css?v=g2">
+  <link rel="stylesheet" href="styles.css?v=g3">
   <script>
     // Apply the saved theme before first paint (default: light).
     try { var t = (JSON.parse(localStorage.getItem('gymapp2.settings.v1')) || {}).theme || 'light';
@@ -31,7 +31,6 @@
     <button class="tab on" role="tab" aria-selected="true" data-view="viewCoach">Coach</button>
     <button class="tab" role="tab" aria-selected="false" data-view="viewWeek">Week</button>
     <button class="tab" role="tab" aria-selected="false" data-view="viewBlock">Block</button>
-    <button class="tab" role="tab" aria-selected="false" data-view="viewTrain">Sheet</button>
     <button class="tab" role="tab" aria-selected="false" data-view="viewBody">Body</button>
     <button class="tab" role="tab" aria-selected="false" data-view="viewStats">Stats</button>
     <button class="tab" role="tab" aria-selected="false" data-view="viewData">Data</button>
@@ -60,8 +59,12 @@
 
     <section class="card">
       <h2>What I did</h2>
-      <p class="muted">Type it how you'd text a friend, gym and cardio together, e.g. "bench 3x5 @97.5 rpe 8, leg press 3x15 100, incline walk 25 min 5 km/h 8% HR 145, slept 7h". The next plan reads it into your records.</p>
-      <label class="field" style="margin-top:10px"><span>Date</span><input id="logDate" type="date"></label>
+      <p class="muted">Type it how you'd text a friend, gym and cardio together, e.g. "bench 3x5 @97.5 rpe 8, leg press 3x15 100, incline walk 25 min 5 km/h 8% HR 145, slept 7h". The next plan reads it into your records. Say "barbell", "DB" or "machine" for bench, or the app guesses from the weight (you can correct it).</p>
+      <div class="row" style="margin-top:10px">
+        <label class="field"><span>Date</span><input id="logDate" type="date"></label>
+        <label class="field"><span>Gym</span><input id="logGym" list="gymList" autocomplete="off" placeholder="which gym?"><datalist id="gymList"></datalist></label>
+      </div>
+      <p class="muted small" id="logGymNote">Machines and treadmills differ between gyms, so machine weights are compared within one gym.</p>
       <textarea id="logText" rows="6" placeholder="What did you do?"></textarea>
       <div class="card-head"><p class="muted" id="logSaved"></p><button id="logParse" class="ghost">Read it now</button></div>
       <ul id="logList" class="sets loglist"></ul>
@@ -120,14 +123,20 @@
       <details id="blockHist" hidden><summary class="muted">Previous blocks</summary><ul id="blockHistList" class="sets"></ul></details>
     </section>
     <section class="card">
-      <h2>Block coach</h2>
-      <p class="muted">Talk goals, constraints, timelines, how it's going. When you've agreed a plan (or ask it to), the coach writes or updates the block above. The daily coach plans inside it.</p>
+      <div class="card-head"><h2>Block coach</h2><button id="chatClear" class="ghost small" hidden>Clear chat</button></div>
+      <details class="explain"><summary>What is this?</summary>
+        <ul class="muted">
+          <li><b>A chat about the big picture:</b> goals and dates, how many days you can train, injuries, what isn't working.</li>
+          <li><b>It writes the "Current block" above</b>, but only when you agree a plan or ask it to ("write the block"). The Coach tab (today) and the Week tab plan inside that block.</li>
+          <li><b>It doesn't log training</b> or change your history. It reads your history, metrics and About me.</li>
+          <li><b>Clear chat</b> deletes this conversation only. The block, your logs and About me stay. Clear it when you start a new topic; the coach only reads the last 20 messages anyway.</li>
+        </ul>
+      </details>
       <div id="chatList" class="chat" aria-live="polite"></div>
       <p class="status" id="chatStatus" hidden></p>
       <div class="errbox" id="chatErr" role="alert" hidden><p id="chatErrText"></p></div>
       <textarea id="chatText" rows="3" placeholder="e.g. I want a 130 kg bench by March, 4 days a week, elbow still a bit sensitive"></textarea>
       <button id="chatSend" class="primary">Send</button>
-      <div class="btns"><button id="chatClear" class="ghost">Clear chat</button></div>
     </section>
     <section class="card">
       <h2>About me</h2>
@@ -138,7 +147,7 @@
   </main>
 
   <!-- TRAIN: the block, day by day, with a row per prescribed set -->
-  <main id="viewTrain" hidden>
+  <main id="viewTrain" hidden><!-- Sheet tab removed 13.12.26 (Matt: not needed). Kept hidden so old code paths and imported data still work. -->
     <section class="card">
       <p class="muted" id="blockName"></p>
       <div class="row">
@@ -290,6 +299,7 @@
     <section class="card" id="vo2Card">
       <h2>Cardio fitness</h2>
       <div class="kpis" id="cardioKpis"></div>
+      <label class="field" id="vo2GymWrap" hidden><span>Gym (treadmills differ between gyms)</span><select id="vo2Gym"></select></label>
       <div id="vo2Chart" class="chart"></div>
       <p class="muted" id="vo2Note"></p>
     </section>
@@ -308,6 +318,14 @@
         <div class="btns"><button id="importYes" class="primary">Replace with the import</button><button id="importNo" class="ghost">Cancel</button></div>
       </div>
       <p class="muted" id="importNote" role="status"></p>
+    </section>
+    <section class="card" id="notesFillCard">
+      <h2>Old Sheet notes into your history</h2>
+      <p class="muted">Exercises you only wrote in the Sheet's day notes (e.g. "leg curls 3x12 45") aren't in your charts or PBs. This reads those notes with the AI and adds what they describe as sets, dated by the note. Sets already logged that day are not added twice. You can run it again; it replaces what it added before. Needs the API key.</p>
+      <p class="muted" id="notesFillFound"></p>
+      <div class="btns"><button id="notesFillBtn" class="ghost">Read old notes into history</button><button id="notesUndoBtn" class="ghost" hidden>Remove what it added</button></div>
+      <p class="status" id="notesFillStatus" hidden></p>
+      <ul id="notesFillList" class="parsed"></ul>
     </section>
     <section class="card">
       <h2>End of block: send to Claude</h2>
@@ -403,18 +421,25 @@
 
   <dialog id="chartDlg" class="dlg">
     <div class="card-head"><h2 id="dlgTitle"></h2><button id="dlgClose" class="ghost small" aria-label="Close">✕</button></div>
-    <div class="seg" role="group" aria-label="Range"><button data-r="90">3 mo</button><button data-r="365">1 yr</button><button data-r="0" class="on">All</button></div>
+    <div class="dlgctl">
+      <div class="seg" role="group" aria-label="Range"><button data-r="90">3 mo</button><button data-r="365">1 yr</button><button data-r="0" class="on">All</button></div>
+      <select id="dlgGym" class="mini" aria-label="Gym" hidden></select>
+    </div>
+    <div id="dlgLegend" class="legend"></div>
     <div id="dlgChart" class="chart"></div>
+    <p class="pick" id="dlgPick" aria-live="polite"></p>
     <p class="muted" id="dlgNote"></p>
+    <div id="dlgStats"></div>
+    <h4 class="pbg">All sessions</h4>
     <ul id="dlgList" class="sets"></ul>
   </dialog>
 
-  <script src="calc.js?v=g2"></script>
-  <script src="week.js?v=g2"></script>
-  <script src="coach.js?v=g2"></script>
-  <script src="sync.js?v=g2"></script>
-  <script src="importer.js?v=g2"></script>
-  <script src="programme.js?v=g2"></script>
-  <script src="app.js?v=g2"></script>
+  <script src="calc.js?v=g3"></script>
+  <script src="week.js?v=g3"></script>
+  <script src="coach.js?v=g3"></script>
+  <script src="sync.js?v=g3"></script>
+  <script src="importer.js?v=g3"></script>
+  <script src="programme.js?v=g3"></script>
+  <script src="app.js?v=g3"></script>
 </body>
 </html>

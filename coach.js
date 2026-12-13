@@ -295,9 +295,10 @@
     out.push('\n## LAST 14 DAYS (newest first)\n' + (raw.length ? raw.join('\n') : '(nothing logged)'));
 
     // Sheet day notes (free text I wrote per session in the original app): last 6 weeks, newest first, ~3k chars.
-    var nFrom = C.addDays(today, -41), used = 0, nl = [];
+    var nFrom = C.addDays(today, -41), used = 0, nl = [], noteRead = {};
+    sets.forEach(function (s) { if (s.src === 'note') noteRead[s.date] = 1; }); // notes already read into sets (Data tab) are not repeated
     dayNotesList(state.notes, state.blocks || (state.legacyBlock ? [state.legacyBlock] : [])).forEach(function (n) {
-      if (n.date && (n.date < C.addDays(nFrom, -6) || n.date > today)) return;
+      if (n.date && (n.date < C.addDays(nFrom, -6) || n.date > today || noteRead[n.date])) return;
       if (used > 3000 || nl.length >= 30) return;
       var line = '- ' + n.label + ': "' + clip(n.text, 400) + '"'; used += line.length; nl.push(line);
     });

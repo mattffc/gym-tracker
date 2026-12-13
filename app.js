@@ -76,6 +76,16 @@
   if (!Array.isArray(settings.trainDays)) settings.trainDays = [1, 2, 3, 5, 6];
   if (!Array.isArray(settings.goals)) settings.goals = [{ lift: 'bench', kg: 120, by: '' }];
   settings.exMuscles = settings.exMuscles || {};
+  // 13.12.26: tidy exercise names (one name per exercise) and (re)guess bench sets where I didn't say barbell, dumbbell
+  // or machine. Runs on every start, so guesses improve as history grows. week.js resolveVariants; originals kept in exRaw.
+  if (W.resolveVariants(sets)) put(K.sets, sets);
+  function gymOf(date) { return freelog[date] && freelog[date].gym ? freelog[date].gym : ''; }
+  // The gym of the most recent session that named one (for future days, which don't have a gym yet).
+  function lastGym(before) {
+    var best = null;
+    sets.forEach(function (s) { if (s.gym && (!before || s.date <= before) && (!best || s.date >= best.date)) best = s; });
+    return best ? best.gym : '';
+  }
   function saveCoach() { return put(K.coach, coach); }
   function coachState() { return { sets: sets, well: well, cardio: cardio, freelog: freelog, coach: coach, settings: settings, legacyBlock: activeBlock(), notes: notes, blocks: blocks }; }
 
@@ -94,9 +104,10 @@
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { if (settings.theme === 'system') applyTheme(); });
 
   // ---------- tabs ----------
-  var VIEWS = ['viewCoach', 'viewWeek', 'viewBlock', 'viewTrain', 'viewBody', 'viewStats', 'viewData'];
+  var VIEWS = ['viewCoach', 'viewWeek', 'viewBlock', 'viewBody', 'viewStats', 'viewData']; // Sheet (viewTrain) removed 13.12.26
   function showView(id) {
     if (VIEWS.indexOf(id) < 0) id = 'viewCoach';
+    $('viewTrain').hidden = true;
     VIEWS.forEach(function (v) { $(v).hidden = v !== id; });
     document.querySelectorAll('.tab').forEach(function (t) { var on = t.dataset.view === id; t.classList.toggle('on', on); t.setAttribute('aria-selected', on); });
     ({ viewCoach: renderCoach, viewWeek: renderWeek, viewBlock: renderBlock, viewTrain: renderTrain, viewBody: renderBody, viewStats: renderStats, viewData: renderData })[id]();
@@ -604,9 +615,25 @@
   $('statEx').addEventListener('change', function () { put(K.stat, this.value); renderStats(); });
 
   // Cardio fitness: estimated VO2max per session (and Garmin's figure where logged), plus 4-week volume.
+  var vo2Place = null;
+  $('vo2Gym').addEventListener('change', function () { vo2Place = this.value; renderCardioStats(); });
   function renderCardioStats() {
     var today = todayStr(), kp = $('cardioKpis'); kp.textContent = '';
-    var est = cardio.map(function (c) { return { date: c.date, v: vo2Of(c) }; }).filter(function (p) { return p.v; });
+    // Treadmills differ between gyms: with sessions at 2+ places, the VO2max trend is shown for one place at a time.
+    var places = {}; cardio.forEach(function (c) { if (vo2Of(c)) places[W.gymKey(c.where)] = c.where ? String(c.where).trim() : ''; });
+    var pk = Object.keys(places).sort(), gsel = $('vo2Gym');
+    $('vo2GymWrap').hidden = pk.length < 2;
+    if (pk.length >= 2) {
+      if (vo2Place == null || pk.indexOf(vo2Place) < 0 && vo2Place !== '*') {
+        var lastC = cardio.filter(function (c) { return vo2Of(c); }).slice(-1)[0]; vo2Place = W.gymKey(lastC.where);
+      }
+      gsel.textContent = '';
+      var a0 = el('option', null, 'All places (not comparable)'); a0.value = '*'; gsel.appendChild(a0);
+      pk.forEach(function (k) { var o = el('option', null, places[k] || 'place not noted'); o.value = k; gsel.appendChild(o); });
+      gsel.value = vo2Place;
+    }
+    var inPlace = function (c) { return pk.length < 2 || vo2Place === '*' || W.gymKey(c.where) === vo2Place; };
+    var est = cardio.filter(inPlace).map(function (c) { return { date: c.date, v: vo2Of(c) }; }).filter(function (p) { return p.v; });
     var recent = est.filter(function (p) { return p.date >= C.addDays(today, -27); }).map(function (p) { return p.v; });
     var garmin = cardio.filter(function (c) { return c.garmin; });
     var last4 = cardio.filter(function (c) { return c.date >= C.addDays(today, -27); });
@@ -618,10 +645,11 @@
     });
     var drawn = lineChart($('vo2Chart'), est, 'ml/kg/min');
     var h = settings.hr, need = !num(h.restHr) || !(num(h.age) || num(h.maxHr));
-    $('vo2Note').textContent = !cardio.length ? 'Log cardio in the Coach tab (free text) or on the Sheet tab to track cardio fitness.'
+    $('vo2Note').textContent = !cardio.length ? 'Log cardio in the Coach tab (free text, e.g. "treadmill 25 min 10 km/h 1% HR 150") to track cardio fitness.'
       : need ? 'Add your age and resting HR in Data → Settings to get VO2max estimates.'
       : (drawn ? 'Each point is one session: treadmill work rate (ACSM equations) scaled by how high your HR was relative to your reserve. ' : 'Log two or more treadmill sessions with avg HR to see a trend. ') +
-        'Single sessions are noisy (±10%); watch the trend over weeks, and compare like with like (same machine, same kind of session).';
+        'Single sessions are noisy (±10%); watch the trend over weeks, and compare like with like (same machine, same kind of session).' +
+        (pk.length >= 2 && vo2Place !== '*' ? ' Showing ' + (places[vo2Place] || 'sessions with no place noted') + ' only: treadmills are calibrated differently in each gym.' : '');
   }
 
   // ---------- COACH (daily) ----------
@@ -640,21 +668,28 @@
   function applyParsedDay(day, text) {
     var d = day.date;
     sets = sets.filter(function (s) { return !(s.src === 'log' && s.logDate === d); });
+    // The gym typed next to the date wins over one read from the text.
+    var gym = (freelog[d] && freelog[d].gym) || day.gym || '';
+    if (gym && !(freelog[d] && freelog[d].gym)) freelog[d] = Object.assign({}, freelog[d], { gym: gym });
     day.sets.forEach(function (s) {
       var o = { id: uid(), date: d, ex: s.ex, kg: s.kg, reps: s.reps, src: 'log', logDate: d };
       if (s.rpe != null) o.rpe = s.rpe;
+      if (s.equip) o.equip = s.equip;
+      if (s.feel) { o.feel = s.feel; if (s.feelNote) o.feelNote = s.feelNote; }
+      if (gym) o.gym = gym;
       sets.push(o);
     });
     sets.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    W.resolveVariants(sets);
     cardio = cardio.filter(function (c) { return !(c.src === 'log' && c.logDate === d); });
-    day.cardio.forEach(function (c) { cardio.push(Object.assign({ id: uid(), date: d, src: 'log', logDate: d }, c)); });
+    day.cardio.forEach(function (c) { var o = Object.assign({ id: uid(), date: d, src: 'log', logDate: d }, c); if (gym && !o.where) o.where = gym; cardio.push(o); });
     cardio.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
     if (day.checkin) {
       var w = Object.assign({}, well[d] || {});
       Object.keys(day.checkin).forEach(function (k) { if (w[k] == null || w[k] === '') w[k] = day.checkin[k]; });
       well[d] = w;
     }
-    var summary = G.parseSummary(day);
+    var summary = G.parseSummary({ gym: gym, sets: sets.filter(function (s) { return s.src === 'log' && s.logDate === d; }), cardio: day.cardio, checkin: day.checkin, unclear: day.unclear });
     freelog[d] = Object.assign({}, freelog[d], { parsedHash: G.hashText(text), summary: summary, parsedAt: new Date().toISOString() });
     return summary;
   }
@@ -754,15 +789,37 @@
     if (prev && prev.text === t) return;
     if (t.trim()) freelog[d] = Object.assign({}, prev, { text: t, updated: new Date().toISOString() });
     else if (prev) { // emptied: keep the record (and its parsed sets) only if it was read before
-      if (prev.parsedHash) freelog[d] = Object.assign({}, prev, { text: '', updated: new Date().toISOString() }); else delete freelog[d];
+      if (prev.parsedHash || prev.gym) freelog[d] = Object.assign({}, prev, { text: '', updated: new Date().toISOString() }); else delete freelog[d];
     }
     put(K.freelog, freelog);
     $('logSaved').textContent = t.trim() ? 'Saved. ' + (freelog[d].parsedHash === G.hashText(t) ? 'Already read.' : 'The next plan reads it.') : '';
     renderLogList();
   }
+  // Gym per day: typed next to the date (or read from the text). Changing it re-labels that day's logged sets and cardio.
+  function fillGym(d) {
+    var g = gymOf(d), last = lastGym();
+    $('logGym').value = g;
+    $('logGym').placeholder = last ? 'e.g. ' + last : 'which gym?';
+    var dl = $('gymList'), names = {}; dl.textContent = '';
+    sets.forEach(function (s) { if (s.gym) names[W.gymKey(s.gym)] = s.gym; });
+    Object.keys(freelog).forEach(function (k) { if (freelog[k].gym) names[W.gymKey(freelog[k].gym)] = freelog[k].gym; });
+    Object.keys(names).sort().forEach(function (k) { var o = el('option'); o.value = names[k]; dl.appendChild(o); });
+  }
+  function saveGym() {
+    var d = $('logDate').value, g = $('logGym').value.trim().replace(/\s+/g, ' ');
+    if (!d || g === gymOf(d)) return;
+    var prev = gymOf(d);
+    freelog[d] = Object.assign({}, freelog[d] || { text: '' }, { gym: g });
+    if (!g) delete freelog[d].gym;
+    sets.forEach(function (s) { if (s.date === d && s.src === 'log') { if (g) s.gym = g; else delete s.gym; } });
+    cardio.forEach(function (c) { if (c.date === d && c.src === 'log' && (!c.where || c.where === prev)) { if (g) c.where = g; else delete c.where; } });
+    put(K.freelog, freelog); saveSets(); put(K.cardio, cardio);
+    $('logSaved').textContent = g ? 'Gym saved: ' + g + '.' : 'Gym cleared.';
+  }
+  $('logGym').addEventListener('change', saveGym);
   function openLog(d) {
     saveLog();
-    $('logDate').value = d; $('logText').value = freelog[d] ? freelog[d].text : '';
+    $('logDate').value = d; $('logText').value = freelog[d] ? freelog[d].text : ''; fillGym(d);
     $('logSaved').textContent = freelog[d] && freelog[d].summary ? freelog[d].summary : '';
     $('logText').focus(); $('logText').scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
@@ -781,13 +838,14 @@
   }
   function renderCoach() {
     if (!$('logDate').value) { $('logDate').value = todayStr(); $('logText').value = freelog[todayStr()] ? freelog[todayStr()].text : ''; }
+    fillGym($('logDate').value);
     renderPlan(); renderLogList();
   }
   $('planBtn').onclick = createPlan;
   $('planErrGo').onclick = function () { showView('viewData'); $('aiCard').scrollIntoView({ behavior: 'smooth' }); };
   $('logText').addEventListener('input', function () { clearTimeout(logTimer); $('logSaved').textContent = 'Saving…'; logTimer = setTimeout(saveLog, 600); });
   $('logText').addEventListener('blur', saveLog);
-  $('logDate').addEventListener('change', function () { var d = this.value; if (!d) return; $('logText').value = freelog[d] ? freelog[d].text : ''; $('logSaved').textContent = freelog[d] && freelog[d].summary ? freelog[d].summary : ''; });
+  $('logDate').addEventListener('change', function () { var d = this.value; if (!d) return; $('logText').value = freelog[d] ? freelog[d].text : ''; fillGym(d); $('logSaved').textContent = freelog[d] && freelog[d].summary ? freelog[d].summary : ''; });
   $('logDate').addEventListener('focus', function () { saveLog(); });
   $('logParse').onclick = function () {
     if (busy) return;
@@ -805,7 +863,7 @@
   // ---------- WEEK: whole-week plan, done vs missed, sets per muscle, current maxes, PBs, goals ----------
   var LIFT_NAME = { squat: 'Squat', bench: 'Bench', deadlift: 'Deadlift' };
   var CONF = { good: 'solid', ok: 'fair', rough: 'rough, no RPE', old: 'old data', setting: 'from Settings' };
-  function setTxt(s) { return s.kg + '×' + s.reps + (s.rpe != null ? ' @' + s.rpe : ''); }
+  function setTxt(s) { return (num(s.kg) > 0 ? s.kg + '×' + s.reps : s.reps + ' reps (no weight)') + (s.rpe != null ? ' @' + s.rpe : ''); }
   // Current 1RM best guess for the three lifts, as KPI tiles. Used on Week and Stats.
   function renderEstimates(box) {
     var est = W.estimates(sets, todayStr(), settings.oneRM), total = 0, have = 0;
@@ -833,11 +891,17 @@
       if (last && last.kg === s.kg && last.reps === s.reps && (last.rpe || null) === (s.rpe || null)) last.n++;
       else g.push({ kg: s.kg, reps: s.reps, rpe: s.rpe, n: 1 });
     });
-    return g.map(function (x) { return (x.n > 1 ? x.n + '× ' : '') + x.kg + '×' + x.reps + (x.rpe ? ' @' + x.rpe : ''); }).join(', ');
+    return g.map(function (x) { return (x.n > 1 ? x.n + '× ' : '') + (num(x.kg) > 0 ? x.kg + '×' + x.reps : x.reps + ' reps') + (x.rpe ? ' @' + x.rpe : ''); }).join(', ');
   }
   // "PB 100×5 @8 (12 Nov) · last 95×6 @7 (1 Dec)", counting only sets before the plan's date.
   function pbLine(l, date) {
-    var pr = W.prFor(sets, l.exercise, date);
+    // Machines: PB/last at the gym of that day (else the gym I was at last), because machines differ between gyms.
+    var gym = W.isMachine(l.exercise) ? gymOf(date) || lastGym(date) : '';
+    var pr = W.prFor(sets, l.exercise, date, gym), similar = false;
+    if (!pr) { // nothing under this exact name: similar names ("Seated Leg Curl" -> "Leg Curl")
+      var fk = C.familyKey(l.exercise), alt = sets.filter(function (s) { return C.familyKey(s.ex) === fk && s.date < date; }).slice(-1)[0];
+      if (alt) { pr = W.prFor(sets, alt.ex, date, gym); similar = alt.ex; }
+    }
     if (!pr) return { text: 'New exercise: no history yet' };
     var bits = [], ls = pr.lastSet;
     if (pr.best) bits.push('PB ' + setTxt(pr.best) + ' (' + shortDate(pr.best.date) + ')');
@@ -845,6 +909,8 @@
     var reps = W.firstNum(l.reps), kg = num(l.kg), isPb = false;
     if (reps && kg > 0) { var rb = pr.repBest(reps); isPb = !rb || kg > rb.kg; }
     if (isPb) bits.push('🏆 PB if you hit it');
+    if (similar) bits.push('(as ' + similar + ')');
+    if (gym && W.isMachine(l.exercise) && sets.some(function (s) { return s.gym && W.gymKey(s.gym) !== W.gymKey(gym) && C.normName(s.ex) === C.normName(l.exercise); })) bits.push('at ' + gym);
     return { text: bits.join(' · '), isPb: isPb };
   }
   var ICON = { done: '✔', part: '◐', missed: '✖', todo: '' };
@@ -858,7 +924,10 @@
     top.appendChild(right); li.appendChild(top);
     var pb = pbLine(l, date);
     li.appendChild(el('span', 'pb' + (pb.isPb ? ' would' : ''), pb.text));
-    if (row && row.done) li.appendChild(el('span', 'did', 'Did: ' + (row.done.swapped ? row.done.name + ' ' : '') + setsSummary(row.done.sets)));
+    if (row && row.done) {
+      li.appendChild(el('span', 'did', 'Did: ' + (row.done.swapped ? row.done.name + ' ' : '') + setsSummary(row.done.sets)));
+      var gc = guessCtl(row.done.sets); if (gc) li.appendChild(gc);
+    }
     else if (row && row.status === 'missed') li.appendChild(el('span', 'did miss', 'Missed'));
     if (l.reason && !(row && row.status === 'done')) li.appendChild(el('span', 'pr', l.reason));
     if (l.clamped) li.appendChild(el('span', 'pc', 'Capped from ' + l.clamped.from + ' kg (' + l.clamped.why + ')'));
@@ -881,7 +950,7 @@
       var right = el('span', 'pvr'); right.appendChild(el('b', 'num', r.best ? fmt(r.best.e1rm) : '--')); right.appendChild(chartBtn(r.name));
       top.appendChild(right); li.appendChild(top);
       var bits = [];
-      if (r.best) bits.push('best ' + setTxt(r.best) + ' (' + shortDate(r.best.date) + ')');
+      if (r.best) bits.push('best ' + setTxt(r.best) + ' (' + shortDate(r.best.date) + (W.isMachine(r.name) && r.best.gym ? ', ' + r.best.gym : '') + ')');
       if (r.heavy && (!r.best || r.heavy.kg !== r.best.kg || r.heavy.reps !== r.best.reps)) bits.push('heaviest ' + setTxt(r.heavy) + ' (' + shortDate(r.heavy.date) + ')');
       bits.push(r.sessions + (r.sessions === 1 ? ' session' : ' sessions'));
       li.appendChild(el('span', 'muted', bits.join(' · ')));
@@ -890,44 +959,186 @@
   }
   $('pbSort').addEventListener('change', renderPbs);
 
-  // 📈 pop-up: e1RM per session for one exercise, PBs marked, goal line for the competition lifts.
-  var dlgName = null, dlgRange = 0;
+  // 📈 pop-up (13.12.26): per session, the estimated 1RM AND the heaviest set actually lifted (one kg axis), tap a point
+  // for that session's sets, PBs, the last 3 sessions, and a gym filter for machine exercises (machines differ by gym).
+  // Exercises logged without a weight are charted by reps.
+  var dlgName = null, dlgRange = 0, dlgGym; // dlgGym: undefined = not chosen yet, null = all gyms, else a gym key ('' = not noted)
   function openChart(name) {
-    dlgName = name; renderDlg();
+    dlgName = name; dlgGym = undefined; renderDlg();
     var d = $('chartDlg'); if (d.open) return;
     if (d.showModal) d.showModal(); else d.setAttribute('open', '');
   }
+  function gymLabel(g) { return g ? String(g) : 'gym not noted'; }
+  function setStr(s) { return (num(s.kg) > 0 ? s.kg + ' kg × ' + s.reps : s.reps + ' reps, no weight') + (s.rpe != null ? ' @' + s.rpe : ''); }
+  // Bench sets whose type was guessed from the weight: a small picker to correct it (week.js guessBench explains the rule).
+  function guessCtl(list) {
+    var g = (list || []).filter(function (s) { return s.guess; });
+    if (!g.length) return null;
+    var wrap = el('label', 'guess'), sel = el('select');
+    wrap.appendChild(el('span', null, 'Guessed from the weight:'));
+    ['barbell', 'dumbbell', 'machine'].forEach(function (v) { var o = el('option', null, { barbell: 'Barbell', dumbbell: 'Dumbbells', machine: 'Machine' }[v]); o.value = v; sel.appendChild(o); });
+    sel.value = g[0].guess.v; sel.title = g[0].guess.why;
+    sel.setAttribute('aria-label', 'Bench type for ' + g[0].date + ' (guessed: ' + g[0].guess.why + ')');
+    sel.onclick = function (e) { e.stopPropagation(); };
+    sel.onchange = function () {
+      W.setVariant(g, sel.value); W.resolveVariants(sets); saveSets();
+      if ($('chartDlg').open) renderDlg();
+      if (!$('viewWeek').hidden) renderWeek();
+      if (!$('viewStats').hidden) renderStats();
+    };
+    wrap.appendChild(sel);
+    wrap.appendChild(el('span', 'muted', ' (' + g[0].guess.why + ')'));
+    return wrap;
+  }
+  // rows from W.sessions; mode 'kg' (est. 1RM + heaviest set) or 'reps' (most reps). Returns false under 2 points.
+  function exChart(box, rows, mode, goal, onPick) {
+    box.textContent = '';
+    if (rows.length < 2) return false;
+    goal = mode === 'kg' ? num(goal) : null;
+    var CW = 520, H = 240, L = 46, R = 14, T = 14, B = 26;
+    var t0 = Date.parse(rows[0].date), t1 = Date.parse(rows[rows.length - 1].date), span = Math.max(t1 - t0, 1);
+    var vals = [];
+    rows.forEach(function (r) { if (mode === 'kg') { vals.push(r.e1rm); if (r.heavy) vals.push(num(r.heavy.kg)); } else vals.push(r.bestReps); });
+    if (goal) vals.push(goal);
+    var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals), pad = Math.max((hi - lo) * 0.12, mode === 'kg' ? 2.5 : 1);
+    lo -= pad; hi += pad;
+    var x = function (d) { return L + (Date.parse(d) - t0) / span * (CW - L - R); };
+    var y = function (v) { return T + (hi - v) / (hi - lo) * (H - T - B); };
+    var g = svg('svg', { viewBox: '0 0 ' + CW + ' ' + H, role: 'img', 'aria-label': mode === 'kg' ? 'Estimated 1RM and heaviest set per session' : 'Most reps per session' });
+    [lo + pad, (lo + hi) / 2, hi - pad].forEach(function (v) {
+      g.appendChild(svg('line', { x1: L, x2: CW - R, y1: y(v), y2: y(v), class: 'grid' }));
+      var t = svg('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end', class: 'ax' }); t.textContent = Math.round(v * 10) / 10; g.appendChild(t);
+    });
+    [rows[0], rows[rows.length - 1]].forEach(function (p, i) {
+      var t = svg('text', { x: x(p.date), y: H - 6, 'text-anchor': i ? 'end' : 'start', class: 'ax' }); t.textContent = shortDate(p.date); g.appendChild(t);
+    });
+    if (goal) {
+      g.appendChild(svg('line', { x1: L, x2: CW - R, y1: y(goal), y2: y(goal), class: 'goal' }));
+      var gt = svg('text', { x: CW - R - 4, y: y(goal) - 5, 'text-anchor': 'end', class: 'ax goalt' }); gt.textContent = 'goal ' + goal; g.appendChild(gt);
+    }
+    var cursor = svg('line', { x1: 0, x2: 0, y1: T, y2: H - B, class: 'cursor', visibility: 'hidden' }); g.appendChild(cursor);
+    if (mode === 'kg') {
+      var hv = rows.filter(function (r) { return r.heavy; });
+      g.appendChild(svg('polyline', { points: hv.map(function (r) { return x(r.date) + ',' + y(num(r.heavy.kg)); }).join(' '), class: 'ln2' }));
+      hv.forEach(function (r) { var cx = x(r.date), cy = y(num(r.heavy.kg)); g.appendChild(svg('rect', { x: cx - 4, y: cy - 4, width: 8, height: 8, rx: 1.5, class: 'pt2' })); });
+    }
+    g.appendChild(svg('polyline', { points: rows.map(function (r) { return x(r.date) + ',' + y(mode === 'kg' ? r.e1rm : r.bestReps); }).join(' '), class: 'ln' }));
+    rows.forEach(function (r) { g.appendChild(svg('circle', { cx: x(r.date), cy: y(mode === 'kg' ? r.e1rm : r.bestReps), r: r.pr && mode === 'kg' ? 5.5 : 4, class: r.pr && mode === 'kg' ? 'pr' : 'pt' })); });
+    // Hit targets: one column per session, wider than the marks.
+    rows.forEach(function (r, i) {
+      var cx = x(r.date), prev = i ? x(rows[i - 1].date) : L, next = i < rows.length - 1 ? x(rows[i + 1].date) : CW - R;
+      var a = i ? (prev + cx) / 2 : L, b = i < rows.length - 1 ? (cx + next) / 2 : CW - R;
+      var hit = svg('rect', { x: a, y: T, width: Math.max(b - a, 1), height: H - T - B, class: 'hit' });
+      var tt = svg('title', {}); tt.textContent = shortDate(r.date) + (mode === 'kg' ? ': est. 1RM ' + C.round1(r.e1rm) + ' kg' + (r.heavy ? ', heaviest ' + r.heavy.kg + ' × ' + r.heavy.reps : '') : ': ' + r.bestReps + ' reps');
+      hit.appendChild(tt);
+      var show = function () { cursor.setAttribute('x1', cx); cursor.setAttribute('x2', cx); cursor.setAttribute('visibility', 'visible'); onPick(r); };
+      hit.addEventListener('click', show); hit.addEventListener('mouseenter', show);
+      g.appendChild(hit);
+    });
+    box.appendChild(g);
+    return true;
+  }
+  function pickText(r, mode) {
+    var bits = [shortDate(r.date) + (r.gym ? ' · ' + r.gym : '')];
+    if (r.e1rm != null) bits.push('est. 1RM ' + C.round1(r.e1rm) + ' kg (from ' + setStr(r.top) + ')');
+    if (r.heavy && r.heavy !== r.top) bits.push('heaviest ' + setStr(r.heavy));
+    if (mode === 'reps') bits.push('best ' + r.bestReps + ' reps');
+    bits.push(r.sets.length + (r.sets.length === 1 ? ' set: ' : ' sets: ') + setsSummary(r.sets));
+    return bits.join(' · ');
+  }
   function renderDlg() {
-    var name = dlgName, today = todayStr(), k = C.normName(name);
+    var name = dlgName, today = todayStr();
+    var all = W.sessions(sets, name), gk = Object.keys(all.gyms).sort(), gs = $('dlgGym');
     $('dlgTitle').textContent = name;
     document.querySelectorAll('#chartDlg .seg button').forEach(function (b) { b.classList.toggle('on', +b.dataset.r === dlgRange); });
-    var hist = C.exerciseHistory(workouts(), name, 'rpe');
-    var shown = dlgRange ? hist.filter(function (h) { return h.date >= C.addDays(today, -dlgRange); }) : hist;
+    var useGym = all.machine && gk.length > 1;
+    if (!useGym) dlgGym = null;
+    else if (dlgGym === undefined) dlgGym = W.gymKey(all.rows[all.rows.length - 1].gym); // default: the gym I was at last time
+    gs.hidden = !useGym; gs.textContent = '';
+    if (useGym) {
+      var o0 = el('option', null, 'All gyms (machines differ)'); o0.value = '*'; gs.appendChild(o0);
+      gk.forEach(function (k) { var o = el('option', null, gymLabel(all.gyms[k])); o.value = k; gs.appendChild(o); });
+      gs.value = dlgGym == null ? '*' : dlgGym;
+    }
+    var data = dlgGym == null ? all : W.sessions(sets, name, { gym: dlgGym });
+    var rows = data.rows, shown = dlgRange ? rows.filter(function (r) { return r.date >= C.addDays(today, -dlgRange); }) : rows;
+    var weighted = shown.filter(function (r) { return r.e1rm != null; }), mode = weighted.length ? 'kg' : 'reps';
     var cat = C.isMain(name) ? C.liftCat(name) : null, goal = null;
     if (cat) settings.goals.forEach(function (g) { if (g.lift === cat && goal == null) goal = num(g.kg); });
-    var drawn = lineChart($('dlgChart'), shown.map(function (h) { return { date: h.date, v: h.best, pr: h.pr }; }), 'kg', goal);
-    var pr = W.prFor(sets, name, null);
-    $('dlgNote').textContent = (drawn ? 'Best estimated 1RM per session (RPE-adjusted where you logged RPE). Big dots are PBs' + (goal ? '; the dashed line is your goal' : '') + '. '
-      : shown.length ? 'Only one session in this range: log it again to see a line. ' : 'Nothing logged in this range. ') +
-      (pr && pr.best ? 'PB: ' + setTxt(pr.best) + ' on ' + shortDate(pr.best.date) + ' (e1RM ' + C.round1(pr.best.e1rm) + ' kg).' : '');
+    var pts = mode === 'kg' ? weighted : shown;
+    var lg = $('dlgLegend'); lg.textContent = '';
+    function key(cls, text) { var sp = el('span'); sp.appendChild(el('i', 'sw ' + cls)); sp.appendChild(document.createTextNode(text)); lg.appendChild(sp); }
+    if (pts.length >= 2) {
+      if (mode === 'kg') { key('sw-a', 'Est. 1RM (big dot = PB)'); key('sw-b', 'Heaviest set lifted'); if (goal) key('sw-g', 'Goal'); }
+      else key('sw-a', 'Most reps (no weight logged)');
+    }
+    var drawn = exChart($('dlgChart'), pts, mode, goal, function (r) { $('dlgPick').textContent = pickText(r, mode); });
+    $('dlgPick').textContent = pts.length ? (drawn ? 'Tap the chart for a session. ' : '') + 'Latest: ' + pickText(pts[pts.length - 1], mode) : '';
+    var notes = [];
+    if (all.family) notes.push('Nothing is logged under this exact name, so this shows similar ones: ' + all.names.join(', ') + '.');
+    if (!drawn) notes.push(shown.length ? 'Only one session' + (dlgRange ? ' in this range' : '') + ': log it again to see a line.' : 'Nothing logged' + (dlgRange ? ' in this range' : '') + '.');
+    if (mode === 'kg' && weighted.length < shown.length) notes.push((shown.length - weighted.length) + ' session(s) without a weight are listed below but not charted.');
+    if (useGym) notes.push(dlgGym == null ? 'Mixing gyms: machine weights aren\'t comparable between gyms.' : 'Only sessions at ' + gymLabel(all.gyms[dlgGym]) + '.');
+    else if (all.machine && gk.length === 1 && gk[0]) notes.push('All at ' + all.gyms[gk[0]] + '.');
+    if (mode === 'kg' && drawn) notes.push('Est. 1RM is RPE-adjusted where you logged RPE.');
+    $('dlgNote').textContent = notes.join(' ');
+    renderDlgStats(rows, mode);
     var feel = {};
     sets.forEach(function (s) {
-      if (C.normName(s.ex) !== k || !s.feel) return;
+      if (C.normName(s.ex) !== C.normName(name) || !s.feel) return;
       feel[s.date] = (s.feel === 'good' ? '💪 felt it' : '😐 didn\'t feel much') + (s.feelNote ? ': ' + s.feelNote : '');
     });
     var ul = $('dlgList'); ul.textContent = '';
-    hist.slice().reverse().slice(0, 30).forEach(function (h) {
+    rows.slice().reverse().slice(0, 30).forEach(function (r) {
       var li = el('li', 'hist'), top = el('div', 'hrow');
-      top.appendChild(el('span', 'name', shortDate(h.date) + (h.pr ? ' · PB' : '')));
-      top.appendChild(el('b', 'num', fmt(h.best)));
+      top.appendChild(el('span', 'name', shortDate(r.date) + (r.gym && all.machine ? ' · ' + r.gym : '') + (r.pr ? ' · PB' : '')));
+      top.appendChild(el('b', 'num', r.e1rm != null ? fmt(r.e1rm) : r.bestReps + ' reps'));
       li.appendChild(top);
-      li.appendChild(el('span', 'muted', h.sets.map(function (s) { return s.w + '×' + s.r + (s.rpe ? '@' + s.rpe : ''); }).join(', ') + (feel[h.date] ? ' · ' + feel[h.date] : '')));
+      li.appendChild(el('span', 'muted', setsSummary(r.sets) + (feel[r.date] ? ' · ' + feel[r.date] : '')));
+      var gc = guessCtl(r.sets); if (gc) li.appendChild(gc);
       ul.appendChild(li);
     });
+  }
+  // PBs and the last 3 sessions (within the gym filter).
+  function renderDlgStats(rows, mode) {
+    var box = $('dlgStats'); box.textContent = '';
+    if (!rows.length) return;
+    var best = null, heavy = null, reps = null;
+    rows.forEach(function (r) {
+      if (r.e1rm != null && (!best || r.e1rm > best.e1rm)) best = r;
+      if (r.heavy && (!heavy || num(r.heavy.kg) > num(heavy.heavy.kg) || (num(r.heavy.kg) === num(heavy.heavy.kg) && r.heavy.reps > heavy.heavy.reps))) heavy = r;
+      if (!reps || r.bestReps > reps.bestReps) reps = r;
+    });
+    var k = el('div', 'kpis');
+    function tile(l, v, d) { var t = el('div', 'kpi'); t.appendChild(el('div', 'l', l)); t.appendChild(el('div', 'v', v)); t.appendChild(el('div', 'd', d)); k.appendChild(t); }
+    if (best) tile('Best est. 1RM', String(C.round1(best.e1rm)), setStr(best.top) + ', ' + shortDate(best.date));
+    if (heavy) tile('Heaviest set', heavy.heavy.kg + ' × ' + heavy.heavy.reps, shortDate(heavy.date) + (heavy.heavy.rpe != null ? ' @' + heavy.heavy.rpe : ''));
+    if (mode === 'reps' || !best) tile('Most reps', String(reps.bestReps), shortDate(reps.date));
+    box.appendChild(k);
+    box.appendChild(el('h4', 'pbg', 'Last 3 times'));
+    var tw = el('div', 'tablewrap'), t = el('table', 'wt l3'), th = el('thead'), hr = el('tr');
+    ['', 'Top set', 'Est. 1RM', 'Sets', 'Volume'].forEach(function (h) { hr.appendChild(el('th', null, h)); });
+    th.appendChild(hr); t.appendChild(th);
+    var tb = el('tbody');
+    rows.slice(-3).reverse().forEach(function (r) {
+      var tr = el('tr');
+      [shortDate(r.date) + (r.gym ? ' · ' + r.gym : ''), r.top ? setStr(r.top) : r.bestReps + ' reps',
+        r.e1rm != null ? String(C.round1(r.e1rm)) : '–', r.n + (r.n !== r.sets.length ? ' (+' + (r.sets.length - r.n) + ' warm-up)' : ''),
+        r.volume ? Math.round(r.volume) + ' kg' : '–'].forEach(function (v) { tr.appendChild(el('td', null, v)); });
+      tb.appendChild(tr);
+    });
+    t.appendChild(tb); tw.appendChild(t); box.appendChild(tw);
+    var l3 = rows.slice(-3).filter(function (r) { return r.e1rm != null; });
+    if (l3.length >= 2) {
+      var d = l3[l3.length - 1].e1rm - l3[0].e1rm;
+      box.appendChild(el('p', 'muted', 'Over these sessions: est. 1RM ' + (d >= 0 ? '+' : '') + C.round1(d) + ' kg' +
+        (l3.some(function (r) { return r.rpe != null; }) ? ', average RPE ' + l3.map(function (r) { return r.rpe != null ? C.round1(r.rpe) : '–'; }).join(' → ') : '') + '.'));
+    }
   }
   function closeDlg() { var d = $('chartDlg'); if (d.close) d.close(); else d.removeAttribute('open'); }
   $('dlgClose').onclick = closeDlg;
   $('chartDlg').addEventListener('click', function (e) { if (e.target === this) closeDlg(); });
+  $('dlgGym').addEventListener('change', function () { dlgGym = this.value === '*' ? null : this.value; renderDlg(); });
   document.querySelectorAll('#chartDlg .seg button').forEach(function (b) { b.onclick = function () { dlgRange = +b.dataset.r; renderDlg(); }; });
 
   // The week
@@ -992,6 +1203,7 @@
           top.appendChild(el('b', null, g.name));
           r.appendChild(el('span', 'pv', setsSummary(g.sets))); r.appendChild(chartBtn(g.name)); top.appendChild(r);
           li.appendChild(top); li.appendChild(el('span', 'did', d.rows.length ? 'Extra: not in the plan' : 'Unplanned session'));
+          var gc = guessCtl(g.sets); if (gc) li.appendChild(gc);
           ul.appendChild(li);
         });
         card.appendChild(ul);
@@ -1230,6 +1442,7 @@
       box.appendChild(d);
     });
     if (!coach.chat.length) box.appendChild(el('p', 'muted', 'Start with your goal and constraints. The coach can see your history, metrics and About me notes.'));
+    $('chatClear').hidden = !coach.chat.length;
   }
   function sendChat() {
     if (busy) return;
@@ -1237,6 +1450,7 @@
     showErr('chatErr', 'chatErrText', '');
     if (!t && !(last && last.role === 'user')) return; // empty send = retry a failed message
     if (!getKey()) { showErr('chatErr', 'chatErrText', 'No API key yet. Add one in Data → AI coach.'); return; }
+    status('chatStatus', '');
     if (t) { coach.chat.push({ role: 'user', content: t, ts: new Date().toISOString() }); saveCoach(); $('chatText').value = ''; renderChat(); }
     busy = true; $('chatSend').disabled = true; status('chatStatus', 'Coach is thinking…');
     var today = todayStr();
@@ -1257,7 +1471,15 @@
     }).then(function () { busy = false; $('chatSend').disabled = false; status('chatStatus', ''); renderBlock(); $('chatSend').scrollIntoView({ block: 'end' }); });
   }
   $('chatSend').onclick = sendChat;
-  $('chatClear').onclick = function () { if (coach.chat.length && confirm('Clear the chat? The block itself is kept.')) { coach.chat = []; saveCoach(); renderChat(); } };
+  // Two taps instead of confirm() (blocked in some installed-app views, so the old button could look dead).
+  var clearArmed = 0;
+  $('chatClear').onclick = function () {
+    var b = this;
+    if (!coach.chat.length) return;
+    if (Date.now() - clearArmed > 4000) { clearArmed = Date.now(); b.textContent = 'Tap again to clear'; setTimeout(function () { b.textContent = 'Clear chat'; }, 4000); return; }
+    clearArmed = 0; b.textContent = 'Clear chat'; coach.chat = []; saveCoach(); showErr('chatErr', 'chatErrText', ''); renderChat();
+    status('chatStatus', 'Chat cleared. The block, your logs and About me are unchanged.');
+  };
   var aboutTimer = null;
   function saveAbout() { coach.about = $('aboutText').value.trim(); saveCoach(); $('aboutSaved').textContent = 'Saved.'; }
   $('aboutText').addEventListener('input', function () { clearTimeout(aboutTimer); $('aboutSaved').textContent = 'Saving…'; aboutTimer = setTimeout(saveAbout, 600); });
@@ -1389,7 +1611,7 @@
     return weeks;
   }
   function renderData() {
-    renderImport();
+    renderImport(); renderNotesFill();
     var bs = $('blockSel'); bs.textContent = '';
     blocks.forEach(function (b) { var o = el('option', null, b.name + ' (' + shortDate(b.start) + ')'); o.value = b.id; bs.appendChild(o); });
     bs.value = activeBlock().id;
@@ -1480,6 +1702,7 @@
     if (!coach.chat.length && Array.isArray(dc.chat)) coach.chat = dc.chat;
     if (!coach.blockHistory.length && Array.isArray(dc.blockHistory)) coach.blockHistory = dc.blockHistory;
     saveCoach();
+    if (W.resolveVariants(sets)) saveSets();
     return 'Restored ' + add.length + ' new sets, ' + nw + ' check-ins, ' + nn + ' day notes, ' + nc.length + ' cardio sessions, ' + nl + ' log days, ' + np + ' plans, ' + nb + ' blocks.';
   }
   $('impFile').onchange = function () {
@@ -1490,6 +1713,71 @@
       $('backupNote').textContent = mergeBackup(v.data);
     }).catch(function () { $('backupNote').textContent = 'That file is not a Gym Tracker or Gym App 2 backup.'; });
     input.value = '';
+  };
+
+  // ---------- old Sheet day notes -> sets (13.12.26) ----------
+  // Accessories often only lived in the Sheet's notes box ("leg curls 3x12 45"), so the coach saw them but charts and
+  // PBs didn't. This sends the notes through the same AI read as the free-text log, dated as G.dayNotesList dates them,
+  // tells it what is already logged that day so nothing is added twice, and stores the result as src 'note' sets.
+  function noteDays() {
+    var by = {};
+    G.dayNotesList(notes, blocks).forEach(function (n) { if (n.date) (by[n.date] || (by[n.date] = [])).push(n); });
+    return by;
+  }
+  function renderNotesFill() {
+    var nd = noteDays(), n = Object.keys(nd).length, have = sets.filter(function (s) { return s.src === 'note'; }).length;
+    $('notesFillFound').textContent = n ? n + ' day' + (n === 1 ? '' : 's') + ' of Sheet notes found.' + (have ? ' ' + have + ' sets came from them so far.' : '') : 'No Sheet day notes found.';
+    $('notesFillBtn').disabled = !n; $('notesUndoBtn').hidden = !have;
+  }
+  $('notesFillBtn').onclick = function () {
+    if (busy) return;
+    if (!getKey()) { status('notesFillStatus', 'No API key yet. Add one in AI coach below.'); return; }
+    var nd = noteDays(), dates = Object.keys(nd).sort(), out = [], i = 0;
+    if (!dates.length) return;
+    busy = true; this.disabled = true; $('notesFillList').textContent = '';
+    function next() {
+      if (i >= dates.length) return Promise.resolve();
+      var batch = dates.slice(i, i + 10); i += 10;
+      status('notesFillStatus', 'Reading notes ' + Math.min(i, dates.length) + ' of ' + dates.length + ' days…');
+      var logs = batch.map(function (d) {
+        var have = sets.filter(function (s) { return s.date === d && s.src !== 'note'; }), g = {};
+        have.forEach(function (s) { (g[s.ex] || (g[s.ex] = [])).push(s); });
+        return { date: d, text: nd[d].map(function (n) { return n.text; }).join('\n'), already: Object.keys(g).map(function (k) { return k + ' ' + setsSummary(g[k]); }).join('; ') };
+      });
+      return G.callClaude(fetch.bind(window), getKey(), G.parseRequest(logs, knownNames(), { model: settings.model })).then(function (r) {
+        if (!r.ok) throw new Error(r.error);
+        var v = G.validateParse(r.json, batch);
+        v.days.forEach(function (day) {
+          sets = sets.filter(function (s) { return !(s.src === 'note' && s.date === day.date); });
+          day.sets.forEach(function (x) {
+            var o = { id: uid(), date: day.date, ex: x.ex, kg: x.kg, reps: x.reps, src: 'note' };
+            if (x.rpe != null) o.rpe = x.rpe; if (x.equip) o.equip = x.equip; if (day.gym) o.gym = day.gym;
+            sets.push(o);
+          });
+          out.push({ date: day.date, label: nd[day.date][0].label, n: day.sets.length, summary: day.sets.length ? G.parseSummary({ sets: day.sets, cardio: [] }).replace(/^Logged: /, '') : 'nothing new' });
+        });
+        sets.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+        W.resolveVariants(sets); saveSets();
+        return next();
+      });
+    }
+    next().then(function () { status('notesFillStatus', 'Done: ' + out.reduce(function (a, o) { return a + o.n; }, 0) + ' sets added from ' + out.length + ' days of notes. They now show in charts and PBs.'); })
+      .catch(function (e) { status('notesFillStatus', (e.message || String(e)) + ' What was read so far is kept; tap again to redo it.'); })
+      .then(function () {
+        busy = false;
+        var ul = $('notesFillList');
+        out.forEach(function (o) { var li = el('li'); li.appendChild(el('span', 'pd', shortDate(o.date))); li.appendChild(el('span', 'ps', o.summary + ' · from: ' + o.label)); ul.appendChild(li); });
+        renderNotesFill();
+      });
+  };
+  var undoArmed = 0;
+  $('notesUndoBtn').onclick = function () {
+    var b = this;
+    if (Date.now() - undoArmed > 4000) { undoArmed = Date.now(); b.textContent = 'Tap again to remove'; setTimeout(function () { b.textContent = 'Remove what it added'; }, 4000); return; }
+    undoArmed = 0; b.textContent = 'Remove what it added';
+    var n = sets.length; sets = sets.filter(function (s) { return s.src !== 'note'; }); saveSets();
+    status('notesFillStatus', 'Removed ' + (n - sets.length) + ' sets read from notes. The notes themselves are unchanged.'); $('notesFillList').textContent = '';
+    renderNotesFill();
   };
 
   // ---------- import from the original Gym Tracker (read-only; importer.js does the copying) ----------

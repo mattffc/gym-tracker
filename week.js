@@ -100,7 +100,7 @@
       var k = C.normName(s.ex), x = ex[k] || (ex[k] = { name: s.ex, key: k, best: null, heavy: null, dates: {}, last: null });
       x.name = s.ex; x.dates[s.date] = 1; x.last = s.date;
       var v = e1(s);
-      if (v != null && (!x.best || v > x.best.e1rm + 1e-9)) x.best = { e1rm: v, kg: s.kg, reps: s.reps, rpe: s.rpe != null ? s.rpe : null, date: s.date };
+      if (v != null && (!x.best || v > x.best.e1rm + 1e-9)) x.best = { e1rm: v, kg: s.kg, reps: s.reps, rpe: s.rpe != null ? s.rpe : null, date: s.date, gym: s.gym || '' };
       if (!x.heavy || s.kg > x.heavy.kg || (s.kg === x.heavy.kg && s.reps > x.heavy.reps)) x.heavy = { kg: s.kg, reps: s.reps, rpe: s.rpe != null ? s.rpe : null, date: s.date };
     });
     var order = {}; MUSCLES.forEach(function (m, i) { order[m] = i; });

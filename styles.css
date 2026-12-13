@@ -338,3 +338,33 @@ select.mini { width: auto; min-height: 34px; font-size: 0.82rem; padding: 4px 30
 .plan li, .card, main { min-width: 0; }
 .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .card-head { flex-wrap: wrap; }
+
+/* 13.12.26: 📈 pop-up with two series (est. 1RM + heaviest set), gym filter, bench guess picker, block chat help */
+:root, [data-theme="light"] { --s-a: #e4590c; --s-b: #2563eb; }
+[data-theme="dark"] { --s-a: #e0600c; --s-b: #4f8ef0; } /* both validated for CVD separation and contrast on the dark card */
+.chart .ln { stroke: var(--s-a); }
+.chart .pt { stroke: var(--s-a); }
+.chart .pr { fill: var(--s-a); }
+.chart .ln2 { fill: none; stroke: var(--s-b); stroke-width: 2; stroke-dasharray: 5 4; stroke-linejoin: round; }
+.chart .pt2 { fill: var(--s-b); stroke: var(--card); stroke-width: 2; }
+.chart .hit { fill: transparent; cursor: pointer; }
+.chart .cursor { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 3; }
+.dlgctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dlgctl .seg { margin: 10px 0 2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 0; font-size: 0.78rem; color: var(--text-2); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { display: inline-block; width: 16px; height: 0; border-top: 2.5px solid var(--s-a); }
+.sw.sw-b { border-top: 2px dashed var(--s-b); }
+.sw.sw-g { border-top: 1.5px dashed var(--good); }
+.pick { font-size: 0.84rem; color: var(--text-2); margin: 0 0 6px; min-height: 1.2em; }
+#dlgStats .kpis { margin: 10px 0 4px; }
+#dlgStats .kpi .v { font-size: 1.15rem; }
+.wt.l3 td, .wt.l3 th { white-space: normal; }
+.guess { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; font-size: 0.8rem; color: var(--text-2); }
+.guess select { width: auto; min-height: 32px; font-size: 0.8rem; padding: 3px 28px 3px 8px; }
+.guess .muted { font-size: 0.75rem; }
+.explain { margin: 4px 0 10px; }
+.explain summary { color: var(--accent); font-weight: 650; font-size: 0.88rem; cursor: pointer; }
+.explain ul { margin: 6px 0 0; padding-left: 18px; }
+.explain li { margin: 4px 0; }
+.muted.small { font-size: 0.76rem; margin-top: 4px; }

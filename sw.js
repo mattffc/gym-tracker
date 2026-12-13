@@ -2,7 +2,7 @@
 // Cache Storage is shared by every app on mattffc.github.io (including the original Gym Tracker),
 // so this worker only ever creates or deletes caches whose name starts with 'gymapp2-'.
 var PREFIX = 'gymapp2-';
-var CACHE = PREFIX + 'v3';
+var CACHE = PREFIX + 'v4';
 var SHELL = ['./', 'index.html', 'app.js', 'calc.js', 'week.js', 'coach.js', 'sync.js', 'importer.js', 'programme.js', 'styles.css', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
